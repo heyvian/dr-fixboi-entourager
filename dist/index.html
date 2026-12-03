@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#15345f">
+  <meta name="description" content="Trace images and architectural drawings into editable SVG linework.">
+  <title>Dr. FixBoi®’s Traceform</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-scale" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM2 5h6m8 0h6M2 19h6m8 0h6M5 2v6m0 8v6M19 2v6m0 8v6"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="i-preview" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 15 3-5 2.5 4 1.5-2 2 3"/></symbol>
+    <symbol id="i-vector" viewBox="0 0 24 24"><path d="M6 17 17 6M6 16.5v-5A5.5 5.5 0 0 1 11.5 6h5"/><rect x="3.5" y="16.5" width="5" height="5" rx=".7"/><rect x="16.5" y="3.5" width="5" height="5" rx=".7"/></symbol>
+    <symbol id="i-compare" viewBox="0 0 24 24"><path d="M8 5H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3m8-14h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-3M12 3v18"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 7M4 5v5h5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-compare-grip" viewBox="0 0 24 24"><path d="m9 8-4 4 4 4m6-8 4 4-4 4"/></symbol>
+    <symbol id="i-local" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-hatch" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m4 12 8-8M4 18 18 4M9 20 20 9m-5 11 5-5"/></symbol>
+  </svg>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand"><img src="assets/favicon.svg" alt="" width="35" height="35"><span>Dr. FixBoi<sup>®</sup></span><span class="brand-divider"></span><span class="brand-context">Traceform</span></div>
+      <div class="export-control" id="export-control">
+        <button class="button button-primary" id="export" type="button" aria-controls="export-formats" aria-expanded="false" disabled><svg><use href="#i-download"/></svg><span id="export-label">Export</span><svg class="export-chevron"><use href="#i-chevron"/></svg></button>
+        <div class="export-formats" id="export-formats" hidden>
+          <button type="button" data-format="svg"><span>SVG</span><small>Editable vector paths</small></button>
+          <button type="button" data-format="dxf"><span>DXF</span><small>CAD interchange drawing</small></button>
+          <button type="button" data-format="dwg"><span>DWG</span><small>AutoCAD drawing</small></button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main class="studio">
+    <div class="intro">
+      <div><h1>Image to linework</h1><p>Turn drawings and photos into clean, editable vector linework.</p></div>
+      <button class="button button-secondary" id="upload" type="button"><svg><use href="#i-upload"/></svg> Upload image</button>
+      <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.svg" hidden>
+    </div>
+    <div class="workspace">
+      <section class="panel preview" aria-labelledby="preview-title">
+        <div class="panel-bar preview-bar">
+          <h2 id="preview-title"><svg><use href="#i-preview"/></svg> Preview</h2>
+          <div class="segmented view-options" role="group" aria-label="Preview mode">
+            <button type="button" data-view="original" aria-pressed="false"><svg><use href="#i-preview"/></svg>Original</button>
+            <button type="button" data-view="vector" aria-pressed="true"><svg><use href="#i-vector"/></svg>Vector</button>
+            <button type="button" data-view="compare" aria-pressed="false"><svg><use href="#i-compare"/></svg>Compare</button>
+          </div>
+        </div>
+        <div class="viewport" id="viewport" data-mode="vector">
+          <span class="ruler ruler-top" aria-hidden="true"></span><span class="ruler ruler-side" aria-hidden="true"></span><span class="ruler-origin" aria-hidden="true"></span>
+          <div class="sheet" id="sheet" hidden>
+            <img id="source-preview" class="drawing" alt="Original source image" draggable="false">
+            <div class="drawing vector-preview" id="vector-preview" role="img" aria-label="Traced SVG linework"></div>
+            <div class="bounds" id="bounds" aria-hidden="true" hidden><span class="dimension dimension-width" id="bounds-width"></span><span class="dimension dimension-height" id="bounds-height"></span></div>
+            <div class="compare-divider" aria-hidden="true"><span><svg><use href="#i-compare-grip"/></svg></span></div>
+            <input class="compare-slider" id="compare-slider" type="range" min="0" max="100" value="50" aria-label="Original and vector split">
+          </div>
+          <p class="canvas-message" id="canvas-message">Preparing sample…</p>
+          <div class="drop-overlay" aria-hidden="true"><svg><use href="#i-upload"/></svg> Drop an image to trace</div>
+        </div>
+        <div class="scale-bar" aria-label="Drawing scale">
+          <label class="scale-toggle"><input type="checkbox" id="show-bounds" checked><svg><use href="#i-scale"/></svg><span>Scale guide</span></label>
+          <div class="scale-fields">
+            <label class="number-field"><span>Width</span><input id="scale-width" type="number" inputmode="decimal" min="0.000001" max="1000000000" step="any" placeholder="—" aria-describedby="scale-note"></label>
+            <label class="number-field"><span>Height</span><input id="scale-height" type="number" inputmode="decimal" min="0.000001" max="1000000000" step="any" placeholder="—" aria-describedby="scale-note"></label>
+            <label class="select-shell scale-unit"><span class="sr-only">Drawing units</span><select id="scale-unit"><option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">in</option><option value="ft">ft</option></select><svg><use href="#i-chevron"/></svg></label>
+          </div>
+          <span class="sr-only" id="scale-note">Enter one known overall dimension. The other follows the drawing’s aspect ratio.</span>
+        </div>
+        <div class="panel-bar preview-footer">
+          <div class="preview-meta"><span class="indicator" id="indicator"></span><span id="preview-status" role="status" aria-live="polite">Preparing trace</span><span id="path-count" class="path-count"></span></div>
+          <div class="zoom-controls" role="group" aria-label="Zoom controls">
+            <button type="button" id="zoom-out" class="icon-button" title="Zoom out" aria-label="Zoom out"><svg><use href="#i-minus"/></svg></button>
+            <output id="zoom-value" aria-label="Zoom level">100%</output>
+            <button type="button" id="zoom-in" class="icon-button" title="Zoom in" aria-label="Zoom in"><svg><use href="#i-plus"/></svg></button>
+            <span class="zoom-divider"></span>
+            <button type="button" id="zoom-fit" class="icon-button" title="Fit to view" aria-label="Fit to view"><svg><use href="#i-fit"/></svg></button>
+          </div>
+        </div>
+      </section>
+      <aside class="panel settings" aria-labelledby="settings-title">
+        <div class="panel-bar settings-bar">
+          <h2 id="settings-title"><svg><use href="#i-tune"/></svg> Trace settings</h2>
+          <button class="reset-button" id="reset" type="button" title="Reset settings"><svg><use href="#i-reset"/></svg> Reset</button>
+        </div>
+        <div class="settings-body">
+          <section class="settings-section source-section" aria-labelledby="source-title">
+            <h3 id="source-title">Source image</h3>
+            <button class="source-file" id="replace" type="button" aria-label="Replace source image">
+              <span class="source-thumb"><img id="source-thumb" alt=""></span>
+              <span class="source-info"><span id="source-name" class="source-name">courtyard-pavilion.png</span><span id="source-size" class="source-size">Sample image</span></span>
+              <svg class="replace-icon"><use href="#i-upload"/></svg>
+            </button>
+            <p id="upload-error" class="upload-error" role="status" hidden></p>
+          </section>
+          <section class="settings-section trace-section" aria-label="Linework settings">
+            <div class="segmented quality-options" role="group" aria-label="Tracing workflow">
+              <button type="button" data-quality="basic" aria-pressed="true">Basic</button>
+              <button type="button" data-quality="advanced" aria-pressed="false">Advanced</button>
+            </div>
+            <p id="advanced-help" class="control-help" hidden>Detects edges and connects small gaps in straight lines.</p>
+            <div class="select-field"><label for="mode">Trace mode</label><span class="select-shell"><select id="mode"><option value="auto">Auto detect</option><option value="drawing">Line drawing</option><option value="photo">Photo edges</option></select><svg><use href="#i-chevron"/></svg></span></div>
+            <div class="range-field">
+              <div class="range-header"><label for="fidelity">Fidelity</label><output id="fidelity-value" for="fidelity">72%</output></div>
+              <input id="fidelity" type="range" min="0" max="100" value="72"><div class="range-labels"><span>Simplified</span><span>Detailed</span></div>
+            </div>
+            <div class="range-field">
+              <div class="range-header"><label for="threshold">Threshold</label><output id="threshold-value" for="threshold">64%</output></div>
+              <input id="threshold" type="range" min="0" max="100" value="64"><div class="range-labels"><span>Less detail</span><span>More detail</span></div>
+            </div>
+            <div class="range-field">
+              <div class="range-header"><label for="weight">Line weight</label><output id="weight-value" for="weight">1.2 px</output></div>
+              <input id="weight" type="range" min="0.4" max="3" step="0.1" value="1.2"><div class="range-labels"><span>Fine</span><span>Heavy</span></div>
+            </div>
+          </section>
+          <section class="settings-section hatch-section" aria-labelledby="hatch-title">
+            <h3 id="hatch-title"><svg><use href="#i-hatch"/></svg> Hatch</h3>
+            <div class="select-field"><label for="hatch">Pattern</label><span class="select-shell"><select id="hatch"><option value="diagonal">Diagonal</option><option value="cross">Crosshatch</option><option value="horizontal">Horizontal</option><option value="none">None</option></select><svg><use href="#i-chevron"/></svg></span></div>
+            <div class="range-field hatch-spacing" id="hatch-spacing">
+              <div class="range-header"><label for="spacing">Spacing</label><output id="spacing-value" for="spacing">8 px</output></div>
+              <input id="spacing" type="range" min="3" max="20" value="8">
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+    <footer class="studio-footer"><span><svg><use href="#i-local"/></svg> Images are processed in your browser.</span><span>PNG, JPG, WebP and SVG</span></footer>
+  </main>
+</body>
+</html>

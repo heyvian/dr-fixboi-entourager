@@ -6,6 +6,12 @@ Traceform turns architectural drawings and photos into editable linework in your
 - Adjust fidelity, threshold, line weight, and hatch pattern. Hatches trace broad shaded regions as editable paths on their own layer.
 - **Scale guide** fits the bounds of the generated geometry. Select units and enter one known overall width or height. The other dimension follows proportionally. SVG exports carry physical width and height, and DXF and DWG carry model-space coordinates and insertion units. The guide stays in the preview. Files exported before calibration use pixel coordinates in SVG and unitless CAD coordinates.
 
+## Experimental views
+
+Choose **Experimental views** to generate a plan and front, right, rear, and left elevations. Select the closest source viewpoint and adjust the corner guides to match the visible faces. Traceform straightens those faces and estimates the outline of hidden sides. The plan depicts a roof or an estimated footprint. Set the depth and height relative to the width to refine the proportions.
+
+Each selected view exports to SVG, DXF, or DWG. Scale calibration in an experimental view applies to the entire set. The interface and filenames identify inferred drawings.
+
 ## GitHub Pages
 
 [Open Traceform](https://heyvian.github.io/dr-fixboi-enterouger/). GitHub Pages serves the static files from the root of `main`.

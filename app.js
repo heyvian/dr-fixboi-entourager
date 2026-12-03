@@ -1,4 +1,5 @@
 import { drawingScale, spans, svgGeometry, units } from './geometry.js';
+import { buildOrthographicViews, fitGuides, guideFaces, guideLabel, sampleGuides, validGuides, viewNames } from './orthographic.js';
 
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');
@@ -7,6 +8,8 @@ const defaults = { mode: 'auto', fidelity: 72, threshold: 64, weight: 1.2, hatch
 const settings = Object.fromEntries(Object.keys(defaults).map(key => [key, $(key)]));
 const scaleFields = { width: $('scale-width'), height: $('scale-height') };
 const viewButtons = [...document.querySelectorAll('[data-view]')];
+const projectionButtons = [...document.querySelectorAll('[data-projection]')];
+const ratioFields = { depth: $('depth-ratio'), height: $('height-ratio') };
 const qualityButtons = [...document.querySelectorAll('[data-quality]')];
 const exportMenu = $('export-formats');
 const sample = 'assets/courtyard-pavilion.png';
@@ -16,6 +19,14 @@ let worker;
 let source;
 let traceResult;
 let calibration;
+let experimental = false;
+let baseView = 'vector';
+let activeProjection = 'front';
+let projection;
+let editingGuides = false;
+let guidePoints;
+let projectionScale;
+let proportions = {};
 let unit = 'mm';
 let quality = 'basic';
 let generation = 0;
@@ -53,15 +64,32 @@ function status(label, tone = '') {
   $('indicator').classList.toggle('is-error', tone === 'error');
 }
 
+function activeDrawing() {
+  return experimental ? projection?.views[activeProjection] : traceResult;
+}
+
+function activeCalibration(drawing = activeDrawing()) {
+  if (!experimental) return calibration;
+  const dimensions = spans(drawing?.bounds);
+  const axis = dimensions.width ? 'width' : 'height';
+  return projectionScale && dimensions[axis] ? { axis, value: dimensions[axis] * projectionScale } : null;
+}
+
 function markReady() {
-  if (!traceResult?.bounds) return;
-  const paths = traceResult.lines.length + traceResult.hatches.length;
+  const drawing = activeDrawing();
+  $('path-count').textContent = '';
+  if (editingGuides) { status('Adjusting guides'); return; }
+  if (!drawing?.bounds) {
+    if (experimental && traceResult?.bounds) status('No view generated');
+    return;
+  }
+  const paths = drawing.lines.length + drawing.hatches.length;
   $('path-count').textContent = `${formatNumber.format(paths)} paths`;
-  status('Trace ready', 'ready');
+  status(experimental ? 'View ready' : 'Trace ready', 'ready');
 }
 
 function syncExport() {
-  $('export').disabled = !traceResult?.bounds || tracePending || exporting
+  $('export').disabled = !activeDrawing()?.bounds || editingGuides || tracePending || exporting
     || Object.values(scaleFields).some(input => input.getAttribute('aria-invalid') === 'true');
   if ($('export').disabled) showExport(false);
   $('export-label').textContent = exporting ? 'Exporting…' : 'Export';
@@ -80,33 +108,33 @@ function startTraceWorker() {
     tracePending = false;
     if (data.error) {
       traceResult = null;
+      projection = null;
       status('Trace failed', 'error');
       showCanvasMessage('Try another image or reset the trace settings.');
     } else {
       traceResult = data.result;
       if (traceResult.bounds && calibration && !spans(traceResult.bounds)[calibration.axis]) calibration = null;
       if (traceResult.bounds) {
+        generateProjection();
         markReady();
         showCanvasMessage('');
       } else {
+        projection = null;
         $('path-count').textContent = '';
         status('No linework found');
         showCanvasMessage('Try increasing the threshold or changing the trace mode.');
       }
     }
-    renderVector();
-    updateScale();
-    syncExport();
+    renderWorkspace();
   };
   worker.onerror = () => {
     tracePending = false;
     $('path-count').textContent = '';
     traceResult = null;
+    projection = null;
     status('Trace failed', 'error');
     showCanvasMessage('The trace could not run. Try uploading the image again.');
-    renderVector();
-    updateScale();
-    syncExport();
+    renderWorkspace();
   };
 }
 
@@ -127,10 +155,9 @@ function showCanvasMessage(message) {
 }
 
 function setView(view) {
-  viewport.dataset.mode = view;
+  baseView = view;
   for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === view));
-  $('canvas-message').hidden = !($('canvas-message').textContent && view !== 'original');
-  updateScaleGuide();
+  renderWorkspace();
 }
 
 function setQuality(value) {
@@ -140,18 +167,22 @@ function setQuality(value) {
 }
 
 function renderVector() {
-  $('vector-preview').innerHTML = traceResult ? svgGeometry(traceResult, { preview: true, weight: settings.weight.valueAsNumber }) : '';
+  const drawing = activeDrawing();
+  const label = experimental ? viewNames[activeProjection] : 'Traced SVG linework';
+  $('vector-preview').setAttribute('aria-label', drawing?.inferred ? `${label}, inferred` : label);
+  $('vector-preview').innerHTML = drawing ? svgGeometry(drawing, { preview: true, weight: settings.weight.valueAsNumber }) : '';
 }
 
 function updateScale(except) {
-  const bounds = traceResult?.bounds;
+  const bounds = activeDrawing()?.bounds;
+  const scale = activeCalibration();
   const dimensions = spans(bounds);
-  const factor = drawingScale(bounds, calibration);
+  const factor = drawingScale(bounds, scale);
   for (const [axis, input] of Object.entries(scaleFields)) {
-    input.disabled = !dimensions[axis];
+    input.disabled = editingGuides || !dimensions[axis];
     if (input === except) continue;
     input.setAttribute('aria-invalid', 'false');
-    input.value = calibration && dimensions[axis] ? `${Number((dimensions[axis] * factor).toPrecision(9))}` : '';
+    input.value = scale && dimensions[axis] ? `${Number((dimensions[axis] * factor).toPrecision(9))}` : '';
     input.placeholder = dimensions[axis] ? 'Set size' : '—';
   }
   updateScaleGuide();
@@ -159,13 +190,15 @@ function updateScale(except) {
 
 function updateScaleGuide() {
   const guide = $('bounds');
-  const bounds = traceResult?.bounds;
-  guide.hidden = !bounds || !$('show-bounds').checked || viewport.dataset.mode === 'original';
+  const drawing = activeDrawing();
+  const bounds = drawing?.bounds;
+  guide.hidden = !bounds || editingGuides || !$('show-bounds').checked || viewport.dataset.mode === 'original';
   if (guide.hidden) return;
-  const { width, height } = traceResult;
+  const { width, height } = drawing;
   const dimensions = spans(bounds);
-  const scale = drawingScale(bounds, calibration);
-  const suffix = calibration ? unit : 'px';
+  const reference = activeCalibration(drawing);
+  const scale = drawingScale(bounds, reference);
+  const suffix = reference ? unit : experimental ? 'units' : 'px';
   const label = value => `${formatNumber.format(value * scale)} ${suffix}`;
   guide.style.left = `${bounds.minX / width * 100}%`;
   guide.style.top = `${bounds.minY / height * 100}%`;
@@ -183,7 +216,11 @@ function updateCalibration(axis) {
     return;
   }
   input.setAttribute('aria-invalid', 'false');
-  calibration = input.value ? { axis, value: input.valueAsNumber } : null;
+  if (experimental) {
+    projectionScale = input.value ? input.valueAsNumber / spans(activeDrawing().bounds)[axis] : null;
+  } else {
+    calibration = input.value ? { axis, value: input.valueAsNumber } : null;
+  }
   updateScale(input);
   syncExport();
 }
@@ -194,9 +231,11 @@ function updateViewport() {
   const ruler = 24;
   const availableWidth = Math.max(1, viewport.clientWidth - ruler - margin * 2);
   const availableHeight = Math.max(1, viewport.clientHeight - ruler - margin * 2);
-  const fit = Math.min(availableWidth / source.width, availableHeight / source.height);
-  const width = fit * source.width;
-  const height = fit * source.height;
+  const drawing = experimental && !editingGuides ? activeDrawing() : null;
+  const size = drawing ?? source;
+  const fit = Math.min(availableWidth / size.width, availableHeight / size.height);
+  const width = fit * size.width;
+  const height = fit * size.height;
   sheet.style.width = `${width}px`;
   sheet.style.height = `${height}px`;
   sheet.style.transform = `translate(${(viewport.clientWidth + ruler - width * zoom) / 2 + pan.x}px, ${(viewport.clientHeight + ruler - height * zoom) / 2 + pan.y}px) scale(${zoom})`;
@@ -236,6 +275,11 @@ async function openImage(url, file) {
     source = { file, url, width, height };
     traceResult = null;
     calibration = null;
+    projection = null;
+    guidePoints = null;
+    editingGuides = false;
+    projectionScale = null;
+    proportions = {};
     $('path-count').textContent = '';
     $('source-preview').src = url;
     $('source-thumb').src = url;
@@ -308,9 +352,10 @@ function makeCad(payload) {
 async function exportDrawing(format) {
   if ($('export').disabled) return;
   const name = (source.file?.name ?? 'courtyard-pavilion').replace(/\.[^.]+$/, '') || 'traceform';
-  const result = traceResult;
+  const result = activeDrawing();
   const weight = settings.weight.valueAsNumber;
-  const scale = calibration;
+  const scale = activeCalibration(result);
+  const suffix = experimental ? `${activeProjection}${result.inferred ? '-inferred' : ''}` : 'linework';
   const exportUnit = unit;
   const startedAt = generation;
   const mime = { svg: 'image/svg+xml', dxf: 'application/dxf', dwg: 'application/acad' };
@@ -319,7 +364,7 @@ async function exportDrawing(format) {
   try {
     const contents = format === 'svg' ? svgGeometry(result, { calibration: scale, unit: exportUnit, weight })
       : await makeCad({ result, calibration: scale, unit: exportUnit, format, weight });
-    download(new Blob([contents], { type: mime[format] }), `${name}-linework.${format}`);
+    download(new Blob([contents], { type: mime[format] }), `${name}-${suffix}.${format}`);
     if (generation === startedAt) {
       status(`${format.toUpperCase()} downloaded`, 'ready');
       statusTimer = setTimeout(markReady, 2800);
@@ -351,7 +396,9 @@ for (const [axis, input] of Object.entries(scaleFields)) {
 }
 $('scale-unit').addEventListener('change', event => {
   const nextUnit = event.target.value;
-  if (calibration) calibration.value *= units[unit].millimeters / units[nextUnit].millimeters;
+  const rate = units[unit].millimeters / units[nextUnit].millimeters;
+  if (calibration) calibration.value *= rate;
+  if (projectionScale) projectionScale *= rate;
   unit = nextUnit;
   updateScale();
   syncExport();
@@ -420,6 +467,143 @@ viewport.addEventListener('lostpointercapture', () => {
   viewport.classList.remove('is-panning');
 });
 new ResizeObserver(updateViewport).observe(viewport);
+
+function generateProjection() {
+  if (!experimental || !traceResult?.bounds) return;
+  const sourceView = $('source-view').value;
+  const sampleCorner = !source.file && sourceView === 'corner';
+  guidePoints ??= sampleCorner ? sampleGuides() : fitGuides(traceResult, sourceView);
+  const sampleRatios = sampleCorner ? { depth: 8.58 / 12.58, height: 4.61 / 12.58 } : {};
+  const options = { points: guidePoints, sourceView, ...sampleRatios, ...proportions };
+  projection = buildOrthographicViews(traceResult, options);
+}
+
+function renderWorkspace() {
+  const drawing = activeDrawing();
+  viewport.dataset.mode = experimental ? (editingGuides ? 'guides' : 'orthographic') : baseView;
+  $('preview-label').textContent = experimental ? (editingGuides ? 'Source guides' : 'Orthographic views') : 'Preview';
+  $('experimental').setAttribute('aria-pressed', String(experimental));
+  $('trace-views').hidden = experimental;
+  $('orthographic-views').hidden = !experimental;
+  $('projection-bar').hidden = !experimental;
+  $('projection-settings').hidden = !experimental;
+  $('edit-guides').disabled = !guidePoints || !traceResult?.bounds;
+  $('edit-guides').setAttribute('aria-pressed', String(editingGuides));
+  $('edit-guide-label').textContent = editingGuides ? 'Apply guides' : 'Adjust guides';
+  $('fit-guides').hidden = !editingGuides;
+  $('face-guides').hidden = !editingGuides || !guidePoints;
+  $('canvas-message').hidden = !$('canvas-message').textContent || ['original', 'guides'].includes(viewport.dataset.mode);
+  for (const button of projectionButtons) button.setAttribute('aria-pressed', String(button.dataset.projection === activeProjection));
+  if (experimental) {
+    const description = $('projection-description');
+    if (editingGuides) description.textContent = 'Place the handles on the outer corners of the visible faces.';
+    else if (!drawing) description.textContent = 'Load an image with visible outer edges to estimate views.';
+    else if (drawing.inferred) description.textContent = `${viewNames[activeProjection]} · Inferred outline`;
+    else description.textContent = `${activeProjection === 'plan' ? 'Roof plan' : viewNames[activeProjection]} · Traced from the source`;
+    for (const [name, input] of Object.entries(ratioFields)) {
+      input.disabled = !projection;
+      input.value = projection ? String(Number((projection[`${name}Ratio`] * 100).toFixed(1))) : '';
+    }
+  }
+  if (editingGuides && guidePoints) renderGuides();
+  renderVector();
+  updateScale();
+  updateViewport();
+  syncExport();
+}
+
+function renderGuides() {
+  const sourceView = $('source-view').value;
+  $('guide-lines').innerHTML = Object.values(guideFaces(guidePoints, sourceView)).map(quad =>
+    `<polygon points="${quad.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ')}"/>`).join('');
+  const handles = $('guide-handles');
+  if (handles.childElementCount !== guidePoints.length) {
+    handles.replaceChildren(...guidePoints.map((_, index) => createGuideHandle(index)));
+  }
+  for (const [index, [x, y]] of guidePoints.entries()) {
+    const handle = handles.children[index];
+    const label = guideLabel(sourceView, index);
+    handle.style.left = `${x * 100}%`;
+    handle.style.top = `${y * 100}%`;
+    handle.title = label;
+    handle.setAttribute('aria-label', label);
+  }
+}
+
+function moveGuide(index, x, y) {
+  const next = [...guidePoints];
+  next[index] = [Math.min(0.998, Math.max(0.002, x)), Math.min(0.998, Math.max(0.002, y))];
+  if (!validGuides(next, $('source-view').value)) return;
+  guidePoints = next;
+  renderGuides();
+}
+
+function createGuideHandle(index) {
+  const handle = document.createElement('button');
+  handle.type = 'button';
+  handle.className = 'guide-handle';
+  handle.textContent = `${index + 1}`;
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('pointermove', event => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    const box = sheet.getBoundingClientRect();
+    moveGuide(index, (event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
+  });
+  handle.addEventListener('keydown', event => {
+    const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const [x, y] = guidePoints[index];
+    const step = event.shiftKey ? 10 : 1;
+    moveGuide(index, x + delta[0] * step / source.width, y + delta[1] * step / source.height);
+  });
+  return handle;
+}
+
+function refreshWorkspace() {
+  generateProjection();
+  if (!tracePending) markReady();
+  renderWorkspace();
+}
+
+$('experimental').addEventListener('click', () => {
+  experimental = !experimental;
+  editingGuides = false;
+  changeZoom(1);
+  refreshWorkspace();
+});
+for (const button of projectionButtons) button.addEventListener('click', () => {
+  activeProjection = button.dataset.projection;
+  editingGuides = false;
+  changeZoom(1);
+  refreshWorkspace();
+});
+$('source-view').addEventListener('change', () => {
+  guidePoints = null;
+  proportions = {};
+  activeProjection = $('source-view').value === 'top' ? 'plan' : 'front';
+  changeZoom(1);
+  refreshWorkspace();
+});
+for (const [name, input] of Object.entries(ratioFields)) input.addEventListener('change', () => {
+  if (input.value && !input.reportValidity()) return;
+  if (input.value) proportions[name] = input.valueAsNumber / 100;
+  else delete proportions[name];
+  refreshWorkspace();
+});
+$('edit-guides').addEventListener('click', () => {
+  editingGuides = !editingGuides;
+  changeZoom(1);
+  refreshWorkspace();
+});
+$('fit-guides').addEventListener('click', () => {
+  guidePoints = null;
+  refreshWorkspace();
+});
 
 syncSettings();
 updateScale();

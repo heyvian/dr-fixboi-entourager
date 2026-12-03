@@ -27,6 +27,7 @@
     <symbol id="i-compare-grip" viewBox="0 0 24 24"><path d="m9 8-4 4 4 4m6-8 4 4-4 4"/></symbol>
     <symbol id="i-local" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-views" viewBox="0 0 24 24"><path d="m12 3 8.5 4.7v8.6L12 21l-8.5-4.7V7.7L12 3ZM3.5 7.7l8.5 4.7 8.5-4.7M12 12.4V21"/></symbol>
     <symbol id="i-hatch" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m4 12 8-8M4 18 18 4M9 20 20 9m-5 11 5-5"/></symbol>
   </svg>
   <header class="site-header">
@@ -45,17 +46,34 @@
   <main class="studio">
     <div class="intro">
       <div><h1>Image to linework</h1><p>Turn drawings and photos into clean, editable vector linework.</p></div>
-      <button class="button button-secondary" id="upload" type="button"><svg><use href="#i-upload"/></svg> Upload image</button>
+      <div class="intro-actions">
+        <button class="button button-secondary" id="experimental" type="button" aria-pressed="false"><svg><use href="#i-views"/></svg> Experimental views</button>
+        <button class="button button-secondary" id="upload" type="button"><svg><use href="#i-upload"/></svg> Upload image</button>
+      </div>
       <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.svg" hidden>
     </div>
     <div class="workspace">
       <section class="panel preview" aria-labelledby="preview-title">
         <div class="panel-bar preview-bar">
-          <h2 id="preview-title"><svg><use href="#i-preview"/></svg> Preview</h2>
-          <div class="segmented view-options" role="group" aria-label="Preview mode">
+          <h2 id="preview-title"><svg><use href="#i-preview"/></svg><span id="preview-label">Preview</span></h2>
+          <div id="trace-views" class="segmented view-options" role="group" aria-label="Preview mode">
             <button type="button" data-view="original" aria-pressed="false"><svg><use href="#i-preview"/></svg>Original</button>
             <button type="button" data-view="vector" aria-pressed="true"><svg><use href="#i-vector"/></svg>Vector</button>
             <button type="button" data-view="compare" aria-pressed="false"><svg><use href="#i-compare"/></svg>Compare</button>
+          </div>
+          <div id="orthographic-views" class="segmented orthographic-options" role="group" aria-label="Orthographic view" hidden>
+            <button type="button" data-projection="plan" aria-pressed="false">Plan</button>
+            <button type="button" data-projection="front" aria-pressed="true">Front</button>
+            <button type="button" data-projection="right" aria-pressed="false">Right</button>
+            <button type="button" data-projection="rear" aria-pressed="false">Rear</button>
+            <button type="button" data-projection="left" aria-pressed="false">Left</button>
+          </div>
+        </div>
+        <div class="projection-bar" id="projection-bar" hidden>
+          <p id="projection-description"></p>
+          <div class="projection-actions">
+            <button type="button" class="reset-button" id="fit-guides" hidden>Reset guides</button>
+            <button type="button" class="button button-secondary" id="edit-guides" aria-pressed="false"><svg><use href="#i-scale"/></svg><span id="edit-guide-label">Adjust guides</span></button>
           </div>
         </div>
         <div class="viewport" id="viewport" data-mode="vector">
@@ -64,6 +82,10 @@
             <img id="source-preview" class="drawing" alt="Original source image" draggable="false">
             <div class="drawing vector-preview" id="vector-preview" role="img" aria-label="Traced SVG linework"></div>
             <div class="bounds" id="bounds" aria-hidden="true" hidden><span class="dimension dimension-width" id="bounds-width"></span><span class="dimension dimension-height" id="bounds-height"></span></div>
+            <div class="face-guides" id="face-guides" role="group" aria-label="Source image corner guides" hidden>
+              <svg id="guide-lines" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <div id="guide-handles"></div>
+            </div>
             <div class="compare-divider" aria-hidden="true"><span><svg><use href="#i-compare-grip"/></svg></span></div>
             <input class="compare-slider" id="compare-slider" type="range" min="0" max="100" value="50" aria-label="Original and vector split">
           </div>
@@ -104,6 +126,15 @@
               <svg class="replace-icon"><use href="#i-upload"/></svg>
             </button>
             <p id="upload-error" class="upload-error" role="status" hidden></p>
+          </section>
+          <section class="settings-section projection-settings" id="projection-settings" aria-labelledby="projection-settings-title" hidden>
+            <h3 id="projection-settings-title"><svg><use href="#i-views"/></svg> Projection</h3>
+            <div class="select-field"><label for="source-view">Source view</label><span class="select-shell"><select id="source-view"><option value="corner">Corner / axonometric</option><option value="front">Front view</option><option value="top">Top view</option></select><svg><use href="#i-chevron"/></svg></span></div>
+            <div class="proportion-fields">
+              <label class="number-field"><span>Depth</span><input id="depth-ratio" type="number" min="5" max="600" step="any" inputmode="decimal" aria-label="Depth as a percentage of width"><span aria-hidden="true">%</span></label>
+              <label class="number-field"><span>Height</span><input id="height-ratio" type="number" min="5" max="600" step="any" inputmode="decimal" aria-label="Height as a percentage of width"><span aria-hidden="true">%</span></label>
+            </div>
+            <p class="control-help">Proportions are relative to width. The plan shows the roof or estimated footprint.</p>
           </section>
           <section class="settings-section trace-section" aria-label="Linework settings">
             <div class="segmented quality-options" role="group" aria-label="Tracing workflow">

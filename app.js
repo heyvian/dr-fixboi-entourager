@@ -1,5 +1,7 @@
-import { drawingScale, spans, svgGeometry, units } from './geometry.js';
-import { buildOrthographicViews, fitGuides, guideFaces, guideLabel, sampleGuides, validGuides, viewNames } from './orthographic.js';
+import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=isolation';
+import { buildOrthographicViews, fitGuides, guideFaces, guideLabel, validGuides, viewNames } from './orthographic.js?v=isolation';
+import { createSelectionGuide } from './selection-guide.js';
+import { randomSampleDrawing } from './sample-drawing.js';
 
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');
@@ -12,7 +14,6 @@ const projectionButtons = [...document.querySelectorAll('[data-projection]')];
 const ratioFields = { depth: $('depth-ratio'), height: $('height-ratio') };
 const qualityButtons = [...document.querySelectorAll('[data-quality]')];
 const exportMenu = $('export-formats');
-const sample = 'assets/courtyard-pavilion.png';
 const formatNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 let worker;
@@ -78,18 +79,19 @@ function activeCalibration(drawing = activeDrawing()) {
 function markReady() {
   const drawing = activeDrawing();
   $('path-count').textContent = '';
+  if (selection.editing) { status('Selecting objects'); return; }
   if (editingGuides) { status('Adjusting guides'); return; }
   if (!drawing?.bounds) {
     if (experimental && traceResult?.bounds) status('No view generated');
     return;
   }
-  const paths = drawing.lines.length + drawing.hatches.length;
+  const paths = drawing.lines.length + drawing.hatches.length + (drawing.outlines?.length ?? 0);
   $('path-count').textContent = `${formatNumber.format(paths)} paths`;
-  status(experimental ? 'View ready' : 'Trace ready', 'ready');
+  status(experimental ? 'View ready' : selection.mask ? 'Selection traced' : 'Trace ready', 'ready');
 }
 
 function syncExport() {
-  $('export').disabled = !activeDrawing()?.bounds || editingGuides || tracePending || exporting
+  $('export').disabled = !activeDrawing()?.bounds || editingGuides || selection.editing || tracePending || exporting
     || Object.values(scaleFields).some(input => input.getAttribute('aria-invalid') === 'true');
   if ($('export').disabled) showExport(false);
   $('export-label').textContent = exporting ? 'Exporting…' : 'Export';
@@ -102,7 +104,7 @@ function showExport(show) {
 
 function startTraceWorker() {
   worker?.terminate();
-  worker = new Worker('trace-worker.js');
+  worker = new Worker('trace-worker.js?v=isolation');
   worker.onmessage = ({ data }) => {
     if (data.id !== generation) return;
     tracePending = false;
@@ -122,7 +124,7 @@ function startTraceWorker() {
         projection = null;
         $('path-count').textContent = '';
         status('No linework found');
-        showCanvasMessage('Try increasing the threshold or changing the trace mode.');
+        showCanvasMessage(selection.mask ? 'Refine the selection or try a different subject trace.' : 'Try increasing the threshold or changing the trace mode.');
       }
     }
     renderWorkspace();
@@ -146,7 +148,8 @@ function requestTrace(delay = 0) {
   tracePending = true;
   syncExport();
   status('Tracing…');
-  traceTimer = setTimeout(() => worker.postMessage({ id, settings: { ...values, quality } }), delay);
+  const payload = { id, settings: { ...values, quality, outlineMode: selection.outlineMode }, selection: selection.mask };
+  traceTimer = setTimeout(() => worker.postMessage(payload), delay);
 }
 
 function showCanvasMessage(message) {
@@ -164,6 +167,8 @@ function setQuality(value) {
   quality = value;
   for (const button of qualityButtons) button.setAttribute('aria-pressed', String(button.dataset.quality === quality));
   $('advanced-help').hidden = quality !== 'advanced';
+  if (quality !== 'advanced') selection.close();
+  selection.syncView(quality === 'advanced', Boolean(source));
 }
 
 function renderVector() {
@@ -179,7 +184,7 @@ function updateScale(except) {
   const dimensions = spans(bounds);
   const factor = drawingScale(bounds, scale);
   for (const [axis, input] of Object.entries(scaleFields)) {
-    input.disabled = editingGuides || !dimensions[axis];
+    input.disabled = editingGuides || selection.editing || !dimensions[axis];
     if (input === except) continue;
     input.setAttribute('aria-invalid', 'false');
     input.value = scale && dimensions[axis] ? `${Number((dimensions[axis] * factor).toPrecision(9))}` : '';
@@ -192,7 +197,7 @@ function updateScaleGuide() {
   const guide = $('bounds');
   const drawing = activeDrawing();
   const bounds = drawing?.bounds;
-  guide.hidden = !bounds || editingGuides || !$('show-bounds').checked || viewport.dataset.mode === 'original';
+  guide.hidden = !bounds || editingGuides || selection.editing || !$('show-bounds').checked || viewport.dataset.mode === 'original';
   if (guide.hidden) return;
   const { width, height } = drawing;
   const dimensions = spans(bounds);
@@ -231,7 +236,7 @@ function updateViewport() {
   const ruler = 24;
   const availableWidth = Math.max(1, viewport.clientWidth - ruler - margin * 2);
   const availableHeight = Math.max(1, viewport.clientHeight - ruler - margin * 2);
-  const drawing = experimental && !editingGuides ? activeDrawing() : null;
+  const drawing = experimental && !editingGuides && !selection.editing ? activeDrawing() : null;
   const size = drawing ?? source;
   const fit = Math.min(availableWidth / size.width, availableHeight / size.height);
   const width = fit * size.width;
@@ -251,7 +256,7 @@ function changeZoom(value) {
   updateViewport();
 }
 
-async function openImage(url, file) {
+async function openImage(url, file, example) {
   const ticket = ++loadTicket;
   try {
     const image = new Image();
@@ -271,8 +276,10 @@ async function openImage(url, file) {
     clearTimeout(traceTimer);
     startTraceWorker();
     worker.postMessage({ image: { width: canvas.width, height: canvas.height, rgba } }, [rgba.buffer]);
-    if (source?.file) URL.revokeObjectURL(source.url);
-    source = { file, url, width, height };
+    if (source) URL.revokeObjectURL(source.url);
+    if (!source?.file) $('source-view').value = example ? 'front' : 'corner';
+    source = { file, url, width, height, example };
+    selection.reset();
     traceResult = null;
     calibration = null;
     projection = null;
@@ -283,7 +290,8 @@ async function openImage(url, file) {
     $('path-count').textContent = '';
     $('source-preview').src = url;
     $('source-thumb').src = url;
-    $('source-name').textContent = file?.name ?? 'courtyard-pavilion.png';
+    $('source-preview').alt = example?.alt ?? 'Original source image';
+    $('source-name').textContent = file?.name ?? example.label;
     $('source-size').textContent = `${width} × ${height} px${file ? '' : ' · Sample'}`;
     $('upload-error').hidden = true;
     $('vector-preview').replaceChildren();
@@ -335,7 +343,7 @@ function download(blob, filename) {
 
 function makeCad(payload) {
   return new Promise((resolve, reject) => {
-    const cadWorker = new Worker('cad-worker.js', { type: 'module' });
+    const cadWorker = new Worker('cad-worker.js?v=isolation', { type: 'module' });
     cadWorker.onmessage = ({ data }) => {
       cadWorker.terminate();
       if (data.error) reject(new Error(data.error));
@@ -351,7 +359,7 @@ function makeCad(payload) {
 
 async function exportDrawing(format) {
   if ($('export').disabled) return;
-  const name = (source.file?.name ?? 'courtyard-pavilion').replace(/\.[^.]+$/, '') || 'traceform';
+  const name = (source.file?.name ?? source.example?.label ?? 'traceform').replace(/\.[^.]+$/, '') || 'traceform';
   const result = activeDrawing();
   const weight = settings.weight.valueAsNumber;
   const scale = activeCalibration(result);
@@ -427,7 +435,9 @@ document.addEventListener('click', event => {
   if (!$('export-control').contains(event.target)) showExport(false);
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !exportMenu.hidden) { showExport(false); $('export').focus(); }
+  if (event.key !== 'Escape') return;
+  if (!exportMenu.hidden) { showExport(false); $('export').focus(); }
+  else selection.close({ focus: true });
 });
 
 viewport.addEventListener('dragenter', event => {
@@ -471,28 +481,28 @@ new ResizeObserver(updateViewport).observe(viewport);
 function generateProjection() {
   if (!experimental || !traceResult?.bounds) return;
   const sourceView = $('source-view').value;
-  const sampleCorner = !source.file && sourceView === 'corner';
-  guidePoints ??= sampleCorner ? sampleGuides() : fitGuides(traceResult, sourceView);
-  const sampleRatios = sampleCorner ? { depth: 8.58 / 12.58, height: 4.61 / 12.58 } : {};
-  const options = { points: guidePoints, sourceView, ...sampleRatios, ...proportions };
+  guidePoints ??= fitGuides(traceResult, sourceView);
+  const options = { points: guidePoints, sourceView, ...proportions };
   projection = buildOrthographicViews(traceResult, options);
 }
 
 function renderWorkspace() {
   const drawing = activeDrawing();
-  viewport.dataset.mode = experimental ? (editingGuides ? 'guides' : 'orthographic') : baseView;
-  $('preview-label').textContent = experimental ? (editingGuides ? 'Source guides' : 'Orthographic views') : 'Preview';
+  const selecting = selection.editing;
+  viewport.dataset.mode = selecting ? 'isolation' : experimental ? (editingGuides ? 'guides' : 'orthographic') : baseView;
+  $('preview-label').textContent = selecting ? 'Guide the drawing' : experimental ? (editingGuides ? 'Source guides' : 'Orthographic views') : 'Preview';
   $('experimental').setAttribute('aria-pressed', String(experimental));
-  $('trace-views').hidden = experimental;
-  $('orthographic-views').hidden = !experimental;
-  $('projection-bar').hidden = !experimental;
-  $('projection-settings').hidden = !experimental;
+  $('trace-views').hidden = experimental || selecting;
+  $('orthographic-views').hidden = !experimental || selecting;
+  $('projection-bar').hidden = !experimental || selecting;
+  $('projection-settings').hidden = !experimental || selecting;
+  selection.syncView(quality === 'advanced', Boolean(source));
   $('edit-guides').disabled = !guidePoints || !traceResult?.bounds;
   $('edit-guides').setAttribute('aria-pressed', String(editingGuides));
   $('edit-guide-label').textContent = editingGuides ? 'Apply guides' : 'Adjust guides';
   $('fit-guides').hidden = !editingGuides;
   $('face-guides').hidden = !editingGuides || !guidePoints;
-  $('canvas-message').hidden = !$('canvas-message').textContent || ['original', 'guides'].includes(viewport.dataset.mode);
+  $('canvas-message').hidden = !$('canvas-message').textContent || ['original', 'guides', 'isolation'].includes(viewport.dataset.mode);
   for (const button of projectionButtons) button.setAttribute('aria-pressed', String(button.dataset.projection === activeProjection));
   if (experimental) {
     const description = $('projection-description');
@@ -571,6 +581,7 @@ function refreshWorkspace() {
 }
 
 $('experimental').addEventListener('click', () => {
+  selection.close();
   experimental = !experimental;
   editingGuides = false;
   changeZoom(1);
@@ -605,6 +616,26 @@ $('fit-guides').addEventListener('click', () => {
   refreshWorkspace();
 });
 
+const selection = createSelectionGuide({
+  image: $('source-preview'),
+  onModeChange(editing) {
+    if (editing) editingGuides = false;
+    changeZoom(1);
+    if (!tracePending) markReady();
+    renderWorkspace();
+  },
+  onMaskChange(boundsChanged) {
+    if (boundsChanged) {
+      calibration = null;
+      projectionScale = null;
+      guidePoints = null;
+    }
+    requestTrace();
+    renderWorkspace();
+  },
+});
+
 syncSettings();
 updateScale();
-openImage(sample);
+const example = randomSampleDrawing();
+openImage(example.url, null, example);

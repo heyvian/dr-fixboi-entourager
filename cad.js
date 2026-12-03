@@ -35,6 +35,7 @@ export function buildCad({ result, calibration, unit, format, weight }, { drawin
   }
   addLayer('Hatch', hatches, nearestWeight(weight * 14.55));
   addLayer('Linework', lines, nearestWeight(weight * 26.46));
+  if (result.outlines?.length) addLayer('Outline', result.outlines, nearestWeight(weight * 38.37));
   if (format === 'dwg') return DwgWriter.writeToBuffer(doc);
   const chunks = [];
   DxfWriter.writeToStream({ write: chunk => chunks.push(chunk) }, doc);

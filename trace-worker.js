@@ -9,7 +9,7 @@ self.onmessage = ({ data }) => {
     return;
   }
   try {
-    self.postMessage({ id: data.id, result: trace(source, data.settings) });
+    self.postMessage({ id: data.id, result: trace(source, data.settings, data.selection) });
   } catch (error) {
     self.postMessage({ id: data.id, error: error.message });
   }
@@ -178,7 +178,7 @@ function simplify(points, tolerance) {
   return simplified;
 }
 
-function followStrokes(mask, w, h, fidelity) {
+function followStrokes(mask, w, h, fidelity, allowed) {
   const stride = w + 2;
   const offsets = DIR_X.map((x, i) => x + DIR_Y[i] * stride);
   const edges = new Uint8Array(mask.length);
@@ -210,7 +210,8 @@ function followStrokes(mask, w, h, fidelity) {
     }
     // Keep short connections between junctions even at lower fidelity.
     if (steps < minLength && !(bitCounts[edges[start]] > 2 && bitCounts[edges[i]] > 2)) return;
-    const path = simplify(points, tolerance);
+    let path = simplify(points, tolerance);
+    if (allowed && !withinSelection(path, allowed, w, h)) path = points;
     if (path.length > 4 || path[0] !== path[2] || path[1] !== path[3]) paths.push(path);
   }
   function walk(junctionsOnly) {
@@ -228,7 +229,7 @@ function followStrokes(mask, w, h, fidelity) {
   return paths;
 }
 
-function makeHatches(gray, w, h, { hatch, spacing, threshold }) {
+function makeHatches(gray, w, h, { hatch, spacing, threshold }, allowed) {
   if (hatch === 'none') return [];
   const cutoff = 114 + threshold * 1.25;
   const mask = new Uint8Array(w * h);
@@ -238,6 +239,7 @@ function makeHatches(gray, w, h, { hatch, spacing, threshold }) {
   for (let y = radius; y < h - radius; y++) {
     for (let x = radius; x < w - radius; x++) {
       const i = y * w + x;
+      if (allowed && !allowed[i]) continue;
       mask[i] = Number(Math.max(gray[i], gray[i - radius], gray[i + radius], gray[i - radius * w], gray[i + radius * w]) < cutoff);
     }
   }
@@ -277,16 +279,127 @@ function boundsOf(layers) {
   return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
 }
 
-function trace(image, settings) {
+function selectionPixels(selection, w, h) {
+  const scaled = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const px = Math.floor((x + 0.5) / w * selection.width);
+      const py = Math.floor((y + 0.5) / h * selection.height);
+      scaled[y * w + x] = selection.pixels[py * selection.width + px];
+    }
+  }
+  // Keep the tracing filter away from the edge of explicitly removed regions.
+  const allowed = scaled.slice();
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      allowed[i] &= scaled[i - 1] & scaled[i + 1] & scaled[i - w] & scaled[i + w];
+    }
+  }
+  return allowed;
+}
+
+function withinSelection(path, allowed, w, h) {
+  for (let i = 2; i < path.length; i += 2) {
+    const x = path[i - 2], y = path[i - 1];
+    const dx = path[i] - x, dy = path[i + 1] - y;
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) * 2));
+    for (let step = 0; step <= steps; step++) {
+      const px = Math.floor(x + dx * step / steps), py = Math.floor(y + dy * step / steps);
+      if (px < 0 || px >= w || py < 0 || py >= h || !allowed[py * w + px]) return false;
+    }
+  }
+  return true;
+}
+
+function subjectOutlines({ subject, removed, width, height }, w, h, fidelity) {
+  // Clockwise pixel edges preserve the silhouette and keep real holes, such as gaps between limbs.
+  const stride = width + 1;
+  const edges = new Uint8Array(stride * (height + 1));
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!subject[i]) continue;
+      const vertex = y * stride + x;
+      if (!y || !subject[i - width]) edges[vertex] |= 1;
+      if (x === width - 1 || !subject[i + 1]) edges[vertex + 1] |= 2;
+      if (y === height - 1 || !subject[i + width]) edges[vertex + stride + 1] |= 4;
+      if (!x || !subject[i - 1]) edges[vertex + stride] |= 8;
+    }
+  }
+  const offsets = [1, stride, -1, -stride];
+  const inward = [[0.5, 0], [-1, 0.5], [-0.5, -1], [0, -0.5]];
+  const outlines = [];
+  for (let start = 0; start < edges.length; start++) {
+    while (edges[start]) {
+      let vertex = start;
+      const ring = [];
+      let area = 0;
+      let direction = 31 - Math.clz32(edges[start] & -edges[start]);
+      do {
+        const x = vertex % stride, y = Math.floor(vertex / stride);
+        const [ix, iy] = inward[direction];
+        const cut = Boolean(removed?.[Math.floor(y + iy) * width + Math.floor(x + ix)]);
+        edges[vertex] &= ~(1 << direction);
+        vertex += offsets[direction];
+        const nextX = vertex % stride, nextY = Math.floor(vertex / stride);
+        area += x * nextY - nextX * y;
+        ring.push({ x, y, nextX, nextY, cut });
+        if (vertex === start) break;
+        // Turn right first when two components touch at a corner.
+        direction = [(direction + 1) % 4, direction, (direction + 3) % 4]
+          .find(next => edges[vertex] & (1 << next));
+      } while (direction !== undefined);
+      if (Math.abs(area) < 26 || vertex !== start) continue;
+      const gap = ring.findIndex(edge => edge.cut);
+      const ordered = gap < 0 ? ring : [...ring.slice(gap + 1), ...ring.slice(0, gap + 1)];
+      let points = [];
+      const flush = () => {
+        if (points.length >= 4) {
+          const simple = simplify(points, 1.65 - 0.011 * fidelity);
+          outlines.push(simple.map((value, i) => value * (i % 2 ? h / height : w / width)));
+        }
+        points = [];
+      };
+      for (const edge of ordered) {
+        if (edge.cut) { flush(); continue; }
+        if (!points.length) points.push(edge.x, edge.y);
+        points.push(edge.nextX, edge.nextY);
+      }
+      flush();
+    }
+  }
+  return outlines;
+}
+
+function trace(image, settings, selection) {
   const { gray, w, h } = grayscale(image, settings.fidelity);
   const mode = settings.mode === 'auto' ? detectMode(gray) : settings.mode;
+  const outlines = selection?.subject && settings.outlineMode !== 'detail' ? subjectOutlines(selection, w, h, settings.fidelity) : [];
+  if (settings.outlineMode === 'outline' && selection?.subject) {
+    return { width: w, height: h, lines: [], hatches: [], outlines, mode, bounds: boundsOf([outlines]) };
+  }
   const mask = mode === 'drawing' ? drawingMask(gray, w, h, settings.threshold)
     : settings.quality === 'advanced' ? guidedPhotoMask(gray, w, h, settings.threshold) : photoMask(gray, w, h, settings.threshold);
+  const allowed = selection ? selectionPixels(selection, w, h) : null;
+  if (allowed) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) mask[(y + 1) * (w + 2) + x + 1] &= allowed[y * w + x];
+    }
+  }
   thin(mask, w, h);
-  const lines = followStrokes(mask, w, h, settings.fidelity);
-  if (settings.quality === 'advanced') connectAlignedStrokes(lines, settings.fidelity);
-  const hatches = makeHatches(gray, w, h, settings);
-  return { width: w, height: h, lines, hatches, mode, bounds: boundsOf([lines, hatches]) };
+  const lines = followStrokes(mask, w, h, settings.fidelity, allowed);
+  if (settings.quality === 'advanced') {
+    const end = lines.length;
+    connectAlignedStrokes(lines, settings.fidelity);
+    if (allowed) {
+      for (const path of lines.splice(end)) {
+        if (withinSelection(path, allowed, w, h)) lines.push(path);
+      }
+    }
+  }
+  const hatches = makeHatches(gray, w, h, settings, allowed);
+  return { width: w, height: h, lines, hatches, outlines, mode, bounds: boundsOf([lines, hatches, outlines]) };
 }
 
 function guidedPhotoMask(gray, w, h, threshold) {

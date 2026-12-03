@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#15345f">
-  <meta name="description" content="Trace images and architectural drawings into editable SVG linework.">
-  <title>Dr. FixBoi®’s Traceform</title>
+  <meta name="description" content="Isolate subjects in photos and drawings, then trace them into editable SVG and CAD linework.">
+  <title>Dr. Fixboi’s Traceform Entourager</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=orthographic">
-  <script type="module" src="app.js?v=orthographic"></script>
+  <link rel="stylesheet" href="styles.css?v=isolation">
+  <script type="module" src="app.js?v=isolation"></script>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -28,19 +28,13 @@
     <symbol id="i-local" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="i-views" viewBox="0 0 24 24"><path d="m12 3 8.5 4.7v8.6L12 21l-8.5-4.7V7.7L12 3ZM3.5 7.7l8.5 4.7 8.5-4.7M12 12.4V21"/></symbol>
+    <symbol id="i-selection" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8m-4-4v8"/></symbol>
     <symbol id="i-hatch" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m4 12 8-8M4 18 18 4M9 20 20 9m-5 11 5-5"/></symbol>
   </svg>
   <header class="site-header">
     <div class="header-inner">
-      <div class="brand"><img src="assets/favicon.svg" alt="" width="35" height="35"><span>Dr. FixBoi<sup>®</sup></span><span class="brand-divider"></span><span class="brand-context">Traceform</span></div>
-      <div class="export-control" id="export-control">
-        <button class="button button-primary" id="export" type="button" aria-controls="export-formats" aria-expanded="false" disabled><svg><use href="#i-download"/></svg><span id="export-label">Export</span><svg class="export-chevron"><use href="#i-chevron"/></svg></button>
-        <div class="export-formats" id="export-formats" hidden>
-          <button type="button" data-format="svg"><span>SVG</span><small>Editable vector paths</small></button>
-          <button type="button" data-format="dxf"><span>DXF</span><small>CAD interchange drawing</small></button>
-          <button type="button" data-format="dwg"><span>DWG</span><small>AutoCAD drawing</small></button>
-        </div>
-      </div>
+      <div class="brand"><img src="assets/favicon.svg" alt="" width="35" height="35"><span>Dr. FixBoi<sup>®</sup></span><span class="brand-divider"></span><span class="brand-context">Traceform Entourager</span></div>
+
     </div>
   </header>
   <main class="studio">
@@ -76,6 +70,21 @@
             <button type="button" class="button button-secondary" id="edit-guides" aria-pressed="false"><svg><use href="#i-scale"/></svg><span id="edit-guide-label">Adjust guides</span></button>
           </div>
         </div>
+        <div class="isolation-bar" id="isolation-bar" hidden>
+          <div class="isolation-tools">
+            <div class="segmented" role="group" aria-label="Click selection tool">
+              <button type="button" data-isolation-tool="keep" aria-pressed="true"><svg><use href="#i-plus"/></svg>Keep</button>
+              <button type="button" data-isolation-tool="remove" aria-pressed="false"><svg><use href="#i-minus"/></svg>Remove</button>
+            </div>
+            <button type="button" class="reset-button" id="isolation-undo" disabled>Undo selection</button>
+            <button type="button" class="reset-button" id="isolation-clear" disabled>Clear</button>
+          </div>
+          <div class="isolation-tools">
+            <button type="button" class="reset-button" id="isolation-cancel">Cancel</button>
+            <button type="button" class="button button-primary" id="isolation-apply" disabled>Trace selection</button>
+          </div>
+          <p id="isolation-status" class="isolation-status" role="status" aria-live="polite"></p>
+        </div>
         <div class="viewport" id="viewport" data-mode="vector">
           <span class="ruler ruler-top" aria-hidden="true"></span><span class="ruler ruler-side" aria-hidden="true"></span><span class="ruler-origin" aria-hidden="true"></span>
           <div class="sheet" id="sheet" hidden>
@@ -85,6 +94,14 @@
             <div class="face-guides" id="face-guides" role="group" aria-label="Source image corner guides" hidden>
               <svg id="guide-lines" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"></svg>
               <div id="guide-handles"></div>
+            </div>
+            <div class="isolation-overlay" id="isolation-overlay" hidden>
+              <canvas id="isolation-mask" aria-hidden="true" hidden></canvas>
+              <div id="isolation-points" aria-hidden="true"></div>
+              <span class="isolation-box is-drag-box" id="isolation-drag-box" aria-hidden="true" hidden></span>
+              <button class="isolation-surface" id="isolation-surface" type="button" aria-label="Add a selection point" aria-describedby="isolation-keyboard"></button>
+              <span class="isolation-cursor" id="isolation-cursor" aria-hidden="true"></span>
+              <span class="sr-only" id="isolation-keyboard">Use arrow keys to move the crosshair and Enter or Space to add a point. Choose Keep or Remove in the toolbar.</span>
             </div>
             <div class="compare-divider" aria-hidden="true"><span><svg><use href="#i-compare-grip"/></svg></span></div>
             <input class="compare-slider" id="compare-slider" type="range" min="0" max="100" value="50" aria-label="Original and vector split">
@@ -103,12 +120,22 @@
         </div>
         <div class="panel-bar preview-footer">
           <div class="preview-meta"><span class="indicator" id="indicator"></span><span id="preview-status" role="status" aria-live="polite">Preparing trace</span><span id="path-count" class="path-count"></span></div>
-          <div class="zoom-controls" role="group" aria-label="Zoom controls">
-            <button type="button" id="zoom-out" class="icon-button" title="Zoom out" aria-label="Zoom out"><svg><use href="#i-minus"/></svg></button>
-            <output id="zoom-value" aria-label="Zoom level">100%</output>
-            <button type="button" id="zoom-in" class="icon-button" title="Zoom in" aria-label="Zoom in"><svg><use href="#i-plus"/></svg></button>
-            <span class="zoom-divider"></span>
-            <button type="button" id="zoom-fit" class="icon-button" title="Fit to view" aria-label="Fit to view"><svg><use href="#i-fit"/></svg></button>
+          <div class="preview-actions">
+            <div class="zoom-controls" role="group" aria-label="Zoom controls">
+              <button type="button" id="zoom-out" class="icon-button" title="Zoom out" aria-label="Zoom out"><svg><use href="#i-minus"/></svg></button>
+              <output id="zoom-value" aria-label="Zoom level">100%</output>
+              <button type="button" id="zoom-in" class="icon-button" title="Zoom in" aria-label="Zoom in"><svg><use href="#i-plus"/></svg></button>
+              <span class="zoom-divider"></span>
+              <button type="button" id="zoom-fit" class="icon-button" title="Fit to view" aria-label="Fit to view"><svg><use href="#i-fit"/></svg></button>
+            </div>
+            <div class="export-control" id="export-control">
+              <button class="button button-primary" id="export" type="button" aria-controls="export-formats" aria-expanded="false" disabled><svg><use href="#i-download"/></svg><span id="export-label">Export</span><svg class="export-chevron"><use href="#i-chevron"/></svg></button>
+              <div class="export-formats" id="export-formats" hidden>
+                <button type="button" data-format="svg"><span>SVG</span><small>Editable vector paths</small></button>
+                <button type="button" data-format="dxf"><span>DXF</span><small>CAD interchange drawing</small></button>
+                <button type="button" data-format="dwg"><span>DWG</span><small>AutoCAD drawing</small></button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -122,10 +149,21 @@
             <h3 id="source-title">Source image</h3>
             <button class="source-file" id="replace" type="button" aria-label="Replace source image">
               <span class="source-thumb"><img id="source-thumb" alt=""></span>
-              <span class="source-info"><span id="source-name" class="source-name">courtyard-pavilion.png</span><span id="source-size" class="source-size">Sample image</span></span>
+              <span class="source-info"><span id="source-name" class="source-name">Preparing sample…</span><span id="source-size" class="source-size">Sample image</span></span>
               <svg class="replace-icon"><use href="#i-upload"/></svg>
             </button>
             <p id="upload-error" class="upload-error" role="status" hidden></p>
+          </section>
+          <section class="settings-section text-isolation" id="text-isolation" aria-labelledby="text-isolation-title" hidden>
+            <h3 id="text-isolation-title"><svg><use href="#i-selection"/></svg> Guide with text</h3>
+            <form id="isolation-text-form" class="isolation-form">
+              <label for="isolation-keep-text">Keep</label>
+              <input id="isolation-keep-text" type="text" maxlength="160" placeholder="e.g. climbing wall">
+              <label for="isolation-remove-text">Exclude</label>
+              <input id="isolation-remove-text" type="text" maxlength="160" placeholder="e.g. people">
+              <button class="button button-secondary" id="isolation-find" type="submit" disabled>Preview text selection</button>
+              <p class="control-help">For a silhouette, try keeping “climber” or “person climbing”. The text model downloads 139 MB on first use.</p>
+            </form>
           </section>
           <section class="settings-section projection-settings" id="projection-settings" aria-labelledby="projection-settings-title" hidden>
             <h3 id="projection-settings-title"><svg><use href="#i-views"/></svg> Projection</h3>
@@ -142,6 +180,11 @@
               <button type="button" data-quality="advanced" aria-pressed="false">Advanced</button>
             </div>
             <p id="advanced-help" class="control-help" hidden>Detects edges and connects small gaps in straight lines.</p>
+            <div class="isolation-entry" id="isolation-entry" hidden>
+              <button class="button button-secondary" id="isolation-open" type="button" disabled><svg><use href="#i-selection"/></svg> Guide the drawing</button>
+              <div class="applied-selection" id="isolation-applied" hidden><span><svg><use href="#i-check"/></svg>Selection applied</span><button type="button" class="reset-button" id="isolation-remove">Remove selection</button></div>
+              <div class="select-field" id="subject-output-field" hidden><label for="subject-output">Subject trace</label><span class="select-shell"><select id="subject-output"><option value="combined">Outline + details</option><option value="outline">Outline only</option><option value="detail">Details only</option></select><svg><use href="#i-chevron"/></svg></span></div>
+            </div>
             <div class="select-field"><label for="mode">Trace mode</label><span class="select-shell"><select id="mode"><option value="auto">Auto detect</option><option value="drawing">Line drawing</option><option value="photo">Photo edges</option></select><svg><use href="#i-chevron"/></svg></span></div>
             <div class="range-field">
               <div class="range-header"><label for="fidelity">Fidelity</label><output id="fidelity-value" for="fidelity">72%</output></div>

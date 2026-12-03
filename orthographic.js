@@ -26,17 +26,6 @@ export function validGuides(points, sourceView) {
     isConvex(key === 'plan' && sourceView === 'corner' ? [...quad].reverse() : quad));
 }
 
-export function sampleGuides() {
-  // The bundled pavilion uses a known axonometric projection. The same rectification runs for uploads.
-  const roofLeft = -0.25, roofFront = -0.24, roofRight = 12.33, roofBack = 8.34;
-  const roof = 4.83, floor = 0.22;
-  const project = ([x, y, z]) => [(108 + 0.99 * (140 + 41 * x + 29 * y)) / 1152, (98 + 0.99 * (345 + 16 * x - 22 * y - 41 * z)) / 744];
-  return [
-    [roofLeft, roofFront, roof], [roofRight, roofFront, roof], [roofRight, roofBack, roof], [roofLeft, roofBack, roof],
-    [roofLeft, roofFront, floor], [roofRight, roofFront, floor], [roofRight, roofBack, floor],
-  ].map(project);
-}
-
 export function fitGuides(trace, sourceView) {
   const { minX, minY, maxX, maxY } = trace.bounds;
   const width = maxX - minX, height = maxY - minY;
@@ -47,7 +36,7 @@ export function fitGuides(trace, sourceView) {
   // Long sloping edges vote for the two receding directions. Short texture strokes carry little weight.
   const slopes = [new Float64Array(16), new Float64Array(16)];
   let lowPoints = 0, lowSum = 0;
-  for (const path of trace.lines) {
+  for (const path of [...trace.lines, ...(trace.outlines ?? [])]) {
     for (let i = 0; i < path.length; i += 2) {
       if (path[i + 1] >= maxY - height * 0.025) { lowSum += path[i]; lowPoints++; }
       if (i === 0) continue;
@@ -113,7 +102,7 @@ function clipSegment(start, end, edges) {
 
 function projectFace(trace, quad, width, height) {
   const matrix = solveHomography(quad);
-  if (!matrix) return { lines: [], hatches: [] };
+  if (!matrix) return { lines: [], hatches: [], outlines: [] };
   const polygon = cross(...quad.slice(0, 3)) > 0 ? quad : [...quad].reverse();
   const edges = polygon.map((point, i) => [point, polygon[(i + 1) % 4]]);
   function project([x, y]) {
@@ -142,7 +131,7 @@ function projectFace(trace, quad, width, height) {
     }
     return projected;
   }
-  return { lines: pathsInFace(trace.lines), hatches: pathsInFace(trace.hatches) };
+  return { lines: pathsInFace(trace.lines), hatches: pathsInFace(trace.hatches), outlines: pathsInFace(trace.outlines ?? []) };
 }
 
 function outlineOf(paths) {
@@ -174,8 +163,8 @@ function drawing(name, face, width, height, inferred) {
     bounds[max] = Math.max(bounds[max], value);
     return value;
   });
-  const lines = face.lines.map(position), hatches = face.hatches.map(position);
-  return { name, inferred, width: width + padding * 2, height: height + padding * 2, bounds, lines, hatches };
+  const lines = face.lines.map(position), hatches = face.hatches.map(position), outlines = (face.outlines ?? []).map(position);
+  return { name, inferred, width: width + padding * 2, height: height + padding * 2, bounds, lines, hatches, outlines };
 }
 
 export function buildOrthographicViews(trace, { points, sourceView, depth, height }) {
@@ -197,12 +186,12 @@ export function buildOrthographicViews(trace, { points, sourceView, depth, heigh
   const views = {};
   for (const [name, [width, height]] of Object.entries(sizes)) {
     const visibleFace = projected[name];
-    if (visibleFace?.lines.length || visibleFace?.hatches.length) {
+    if (visibleFace?.lines.length || visibleFace?.hatches.length || visibleFace?.outlines.length) {
       views[name] = drawing(name, visibleFace, width, height, false);
       continue;
     }
     const opposite = name === 'rear' ? projected.front : name === 'left' ? projected.right : null;
-    const outline = opposite && outlineOf(opposite.lines);
+    const outline = opposite && outlineOf([...opposite.lines, ...opposite.outlines]);
     const envelope = outline?.map((value, i) => i % 2 ? value : width - value) ?? [0, 0, width, 0, width, height, 0, height, 0, 0];
     views[name] = drawing(name, { lines: [envelope], hatches: [] }, width, height, true);
   }

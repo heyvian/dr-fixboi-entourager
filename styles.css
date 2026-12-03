@@ -301,3 +301,100 @@ input[type=range]::-moz-range-thumb{border-color:#316bb3}
     scrollbar-width: thin;
   }
 }
+
+.isolation-entry { display: grid; gap: 8px; }
+.isolation-entry > .button { justify-self: start; min-height: 35px; }
+.applied-selection { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.applied-selection span { display: flex; align-items: center; gap: 4px; color: #175c4c; font-size: .8125rem; }
+.applied-selection svg { width: 14px; height: 14px; }
+.isolation-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: #f8fbff;
+}
+.isolation-tools { display: flex; align-items: center; gap: 5px; }
+.isolation-tools .button { min-height: 35px; padding-inline: 10px; }
+.isolation-bar .segmented [data-isolation-tool=remove][aria-pressed=true] { color: #a1432c; }
+.isolation-status { width: 100%; color: var(--muted); font-size: .8125rem; line-height: 1.4; }
+.isolation-status.is-error { color: #934026; }
+.isolation-form { display: grid; gap: 6px; }
+.isolation-form label { font-size: .875rem; font-weight: 590; }
+.isolation-form input {
+  width: 100%;
+  border: 1px solid #d5e1ef;
+  border-radius: 6px;
+  padding: 7px 9px;
+  min-height: 35px;
+  background: #fff;
+  color: var(--ink);
+  font-size: .875rem;
+}
+.isolation-form input + label { margin-top: 5px; }
+.isolation-form .button { justify-self: start; min-height: 35px; margin-top: 5px; }
+.isolation-form .button:disabled { opacity: .55; }
+.isolation-form .control-help { margin-top: 2px; }
+.isolation-overlay, .isolation-overlay canvas, .isolation-surface { position: absolute; inset: 0; width: 100%; height: 100%; }
+.isolation-overlay { z-index: 2; }
+.isolation-overlay canvas { pointer-events: none; }
+.isolation-surface { appearance: none; background: transparent; border: 0; padding: 0; cursor: crosshair; }
+.isolation-surface:focus-visible { outline-offset: -2px; }
+.isolation-point, .isolation-cursor {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+.isolation-point {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #fff;
+  background: #176649;
+  color: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 6px #132f4d70;
+  font: 500 .9rem var(--mono);
+}
+.isolation-point.is-remove { background: #9e452c; }
+.isolation-cursor { display: none; width: 13px; height: 13px; outline: 2px solid #1d63ad; border: 1px solid white; }
+.isolation-surface:focus-visible + .isolation-cursor { display: block; }
+.viewport[data-mode="isolation"] .vector-preview { visibility: hidden; }
+@media(max-width:760px) { .text-isolation { grid-column: 1 / -1; } }
+@media(min-width:761px) {
+  .workspace { height: clamp(510px, calc(100dvh - 225px), 920px); }
+  .workspace:has(#isolation-bar:not([hidden])) { height: clamp(545px, calc(100dvh - 225px), 920px); }
+  .workspace .viewport { min-height: 250px; }
+  .settings { display: flex; flex-direction: column; }
+  .settings-body { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+}
+.isolation-surface { touch-action: none; }
+.isolation-box {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border: 1px dashed #176649;
+  background: #17664914;
+  box-shadow: 0 0 0 1px #fff9;
+}
+.isolation-box.is-remove { border-color: #9e452c; background: #9e452c14; }
+
+.preview-actions { display: flex; align-items: center; gap: 9px; }
+.preview-actions .button-primary { min-height: 33px; padding-inline: 9px; font-size: .8125rem; }
+.preview-actions .export-formats { top: auto; bottom: calc(100% + 7px); }
+@media(max-width:480px) {
+  .preview-footer { flex-wrap: wrap; gap: 4px; padding-block: 5px; }
+  .preview-actions { margin-left: auto; gap: 5px; }
+  .preview-actions .button-primary { gap: 4px; }
+  .preview-actions .button-primary .export-chevron { margin-left: 0; }
+}
+@media(max-width:480px) {
+  .brand { gap: 6px; font-size: 1rem; }
+  .brand-divider { display: block; margin-inline: 2px; }
+  .brand-context { display: block; font-size: .6875rem; }
+}

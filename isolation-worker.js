@@ -18,6 +18,7 @@ let imageKey;
 let embeddings;
 let textPixels;
 let textMasks = new Map();
+let boxMasks = new Map();
 let latestJob;
 let queue = Promise.resolve();
 
@@ -32,13 +33,14 @@ self.onmessage = ({ data }) => {
       embeddings = null;
       textPixels = null;
       textMasks = new Map();
+      boxMasks = new Map();
     });
     return;
   }
   latestJob = data.id;
   queue = queue.then(async () => {
     if (data.id !== latestJob || data.imageKey !== imageKey) return;
-    const report = message => self.postMessage({ id: data.id, message });
+    const report = (message, percent) => self.postMessage({ id: data.id, message, percent });
     try {
       const result = await isolate(data, report);
       if (data.id === latestJob) {
@@ -51,12 +53,17 @@ self.onmessage = ({ data }) => {
   });
 };
 
-function getPixels(size, width = size, height = size) {
+function getPixels(size, width = size, height = size, crop) {
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.fillStyle = '#fff';
   context.fillRect(0, 0, width, height);
-  context.drawImage(image, 0, 0, width, height);
+  if (crop) {
+    const { x, y, width: cropWidth, height: cropHeight } = crop;
+    context.drawImage(image, x * image.width, y * image.height, cropWidth * image.width, cropHeight * image.height, 0, 0, width, height);
+  } else {
+    context.drawImage(image, 0, 0, width, height);
+  }
   const { data } = context.getImageData(0, 0, width, height);
   const plane = size * size;
   const pixels = new Float32Array(plane * 3);
@@ -72,29 +79,32 @@ function getPixels(size, width = size, height = size) {
   return new ort.Tensor('float32', pixels, [1, 3, size, size]);
 }
 
-async function getClickModel(report) {
-  if (embeddings) return embeddings;
+async function getClickModel(report, crop) {
+  if (!crop && embeddings) return embeddings;
   if (!encoder || !decoder) {
     report('Loading click model…');
     encoder ??= await ort.InferenceSession.create(new URL('vision_encoder_quantized.onnx', assets).href, sessionOptions);
     decoder ??= await ort.InferenceSession.create(new URL('prompt_encoder_mask_decoder_quantized.onnx', assets).href, sessionOptions);
   }
-  report('Reading image for click selection…');
-  const fit = 1024 / Math.max(image.width, image.height);
-  const width = Math.max(1, Math.round(image.width * fit));
-  const height = Math.max(1, Math.round(image.height * fit));
-  const pixels = getPixels(1024, width, height);
+  report(crop ? 'Reading a high-resolution crop…' : 'Reading image for click selection…');
+  const sourceWidth = image.width * (crop?.width ?? 1);
+  const sourceHeight = image.height * (crop?.height ?? 1);
+  const fit = 1024 / Math.max(sourceWidth, sourceHeight);
+  const width = Math.max(1, Math.round(sourceWidth * fit));
+  const height = Math.max(1, Math.round(sourceHeight * fit));
+  const pixels = getPixels(1024, width, height, crop);
   try {
     const features = await encoder.run({ pixel_values: pixels });
-    embeddings = { features, width, height };
-    return embeddings;
+    const result = { features, width, height };
+    if (!crop) embeddings = result;
+    return result;
   } finally {
     pixels.dispose();
   }
 }
 
 async function downloadTextModel(report) {
-  report('Downloading text model · 139 MB on first use');
+  report('Downloading text model · 139 MB on first use', 0);
   const response = await fetch(textModelUrl);
   if (!response.ok) throw new Error('The text model download failed. Retry or use click selection.');
   const length = Number(response.headers.get('content-length')) || textModelSize;
@@ -108,9 +118,9 @@ async function downloadTextModel(report) {
     if (done) break;
     bytes.set(value, received);
     received += value.length;
-    const percent = Math.floor(received / length * 100);
+    const percent = Math.min(100, Math.floor(received / length * 100));
     if (percent - lastPercent >= 5) {
-      report(`Downloading text model… ${percent}%`);
+      report(`Downloading text model… ${percent}%`, percent);
       lastPercent = percent;
     }
   }
@@ -213,8 +223,8 @@ function bestClickMask(values, iou, points, width, height, output) {
   return index;
 }
 
-async function decodePrompts(promptGroups, output, report, selectMask) {
-  const { features, width, height } = await getClickModel(report);
+async function decodePrompts(promptGroups, output, report, selectMask, crop) {
+  const { features, width, height } = await getClickModel(report, crop);
   report('Refining subject edges…');
   const pointCount = promptGroups[0].length;
   const points = promptGroups.flat();
@@ -233,6 +243,7 @@ async function decodePrompts(promptGroups, output, report, selectMask) {
   } finally {
     coordinates.dispose();
     labels.dispose();
+    if (crop) for (const tensor of Object.values(features)) tensor.dispose();
   }
 }
 
@@ -241,21 +252,61 @@ function clickMask(points, output, report) {
     (values, iou, width, height) => bestClickMask(values, iou, points, width, height, output));
 }
 
-function boxMask(box, output, report, reference) {
+function interiorPrompts(mask, { width, height }) {
+  const alongX = width > height;
+  const length = alongX ? width : height;
+  const bands = Array.from({ length: 3 }, () => ({ x: 0, y: 0, count: 0, distance: Infinity }));
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!mask[y * width + x]) continue;
+      const band = bands[Math.floor(3 * (alongX ? x : y) / length)];
+      band.x += x;
+      band.y += y;
+      band.count++;
+    }
+  }
+  for (const band of bands) {
+    if (!band.count) continue;
+    band.x /= band.count;
+    band.y /= band.count;
+  }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!mask[i]) continue;
+      const band = bands[Math.floor(3 * (alongX ? x : y) / length)];
+      const interior = x > 0 && y > 0 && x + 1 < width && y + 1 < height
+        && mask[i - 1] && mask[i + 1] && mask[i - width] && mask[i + width];
+      const distance = (x - band.x) ** 2 + (y - band.y) ** 2 + (interior ? 0 : 36);
+      if (distance < band.distance) {
+        band.distance = distance;
+        band.point = { x: (x + 0.5) / width, y: (y + 0.5) / height, keep: true };
+      }
+    }
+  }
+  const total = bands.reduce((sum, band) => sum + band.count, 0);
+  return bands.filter(band => band.count >= Math.max(1, total * 0.07)).map(band => band.point);
+}
+
+function boxMaskInFrame(box, output, report, reference, crop) {
   // Evaluate prompts across the box so its center does not have to fall on the subject.
   const samples = [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.38, 0.3], [0.62, 0.3], [0.38, 0.7], [0.62, 0.7]];
-  const prompts = samples.map(([x, y]) => [{ x: box.x + x * (box.endX - box.x), y: box.y + y * (box.endY - box.y), keep: true }]);
+  const anchors = reference ? interiorPrompts(reference, output) : [];
+  const prompts = anchors.length ? [anchors] : samples.map(([x, y]) => [
+    { x: box.x + x * (box.endX - box.x), y: box.y + y * (box.endY - box.y), keep: true },
+  ]);
   return decodePrompts(prompts, output, report, (values, iou, width, height) => {
     let best = -Infinity;
     let chosen = 0;
     const boxArea = (box.endX - box.x) * (box.endY - box.y);
+    const step = Math.max(1, Math.ceil(Math.max(output.width, output.height) / 180));
     for (let i = 0; i < iou.length; i++) {
       let inside = 0, outside = 0, intersection = 0, union = 0;
       const offset = i * 256 ** 2;
-      const anchor = prompts[Math.floor(i / 3)][0];
-      if (sampleMask(values, 256, anchor.x * width / 4 - 0.5, anchor.y * height / 4 - 0.5, offset) <= 0) continue;
-      for (let y = 0; y < output.height; y += 3) {
-        for (let x = 0; x < output.width; x += 3) {
+      const missedPrompts = prompts[Math.floor(i / 3)].filter(anchor =>
+        sampleMask(values, 256, anchor.x * width / 4 - 0.5, anchor.y * height / 4 - 0.5, offset) <= 0).length;
+      for (let y = 0; y < output.height; y += step) {
+        for (let x = 0; x < output.width; x += step) {
           const nx = (x + 0.5) / output.width, ny = (y + 0.5) / output.height;
           const member = sampleMask(values, 256, nx * width / 4 - 0.5, ny * height / 4 - 0.5, offset) > 0;
           const insideBox = nx >= box.x && nx <= box.endX && ny >= box.y && ny <= box.endY;
@@ -270,18 +321,73 @@ function boxMask(box, output, report, reference) {
       }
       if (!inside) continue;
       const containment = inside / (inside + outside);
-      const coverage = Math.min(1, 9 * inside / (boxArea * output.width * output.height));
+      const coverage = Math.min(1, step ** 2 * inside / (boxArea * output.width * output.height));
       const similarity = reference && union ? intersection / union : 0;
-      const score = iou[i] * 0.55 + 1.45 * containment + 0.8 * coverage + 2 * similarity;
+      const score = iou[i] * 0.55 + 1.45 * containment + 0.8 * coverage + 2 * similarity - 2 * missedPrompts;
       if (score > best) { best = score; chosen = i; }
     }
     return chosen;
-  });
+  }, crop);
+}
+
+async function boxMask(box, output, report, reference) {
+  const { width, height } = output;
+  const padX = Math.max(0.015, (box.endX - box.x) * 0.32);
+  const padY = Math.max(0.015, (box.endY - box.y) * 0.32);
+  const left = Math.max(0, Math.floor((box.x - padX) * width));
+  const top = Math.max(0, Math.floor((box.y - padY) * height));
+  const right = Math.min(width, Math.ceil((box.endX + padX) * width));
+  const bottom = Math.min(height, Math.ceil((box.endY + padY) * height));
+  const cropWidth = right - left, cropHeight = bottom - top;
+  if (cropWidth >= width * 0.88 && cropHeight >= height * 0.88) return boxMaskInFrame(box, output, report, reference);
+  // Identify the object in context first, then use that mask to guide the close-up.
+  const seed = reference ?? await boxMaskInFrame(box, output, report);
+  const crop = { x: left / width, y: top / height, width: cropWidth / width, height: cropHeight / height };
+  const localBox = { x: (box.x - crop.x) / crop.width, y: (box.y - crop.y) / crop.height,
+    endX: (box.endX - crop.x) / crop.width, endY: (box.endY - crop.y) / crop.height };
+  const localReference = new Uint8Array(cropWidth * cropHeight);
+  for (let y = top; y < bottom; y++) {
+    localReference.set(seed.subarray(y * width + left, y * width + right), (y - top) * cropWidth);
+  }
+  const detail = await boxMaskInFrame(localBox, { width: cropWidth, height: cropHeight }, report, localReference, crop);
+  const result = new Uint8Array(width * height);
+  for (let y = top; y < bottom; y++) {
+    const offset = (y - top) * cropWidth;
+    result.set(detail.subarray(offset, offset + cropWidth), y * width + left);
+  }
+  let intersection = 0, union = 0, kept = 0;
+  for (let i = 0; i < result.length; i++) {
+    intersection += result[i] & seed[i];
+    union += result[i] | seed[i];
+    kept += seed[i];
+  }
+  // An overly tight crop can identify a part of the object instead of the whole subject.
+  if (!kept) return result;
+  if (intersection <= 0.48 * union || intersection <= 0.67 * kept) return seed;
+  // The full-image prediction knows which gaps belong to the background. Let the
+  // close-up improve the edges without filling gaps that are much wider than a mask pixel.
+  if (!reference) constrainAddedPixels(result, seed, width, height);
+  return result;
+}
+
+function constrainAddedPixels(result, seed, width, height) {
+  const margin = Math.max(2, Math.round(Math.max(width, height) / 256));
+  const distance = seed.map(value => value ? 0 : margin + 1);
+  for (let i = 0; i < distance.length; i++) {
+    if (i % width) distance[i] = Math.min(distance[i], distance[i - 1] + 1);
+    if (i >= width) distance[i] = Math.min(distance[i], distance[i - width] + 1);
+  }
+  for (let i = distance.length - 1; i >= 0; i--) {
+    if (i % width !== width - 1) distance[i] = Math.min(distance[i], distance[i + 1] + 1);
+    if (i + width < distance.length) distance[i] = Math.min(distance[i], distance[i + width] + 1);
+    if (distance[i] > margin) result[i] = 0;
+  }
 }
 
 function maskComponents(mask, { width, height }) {
   const seen = new Uint8Array(mask.length);
   const components = [];
+  const minimumArea = Math.max(16, Math.round(40 * (Math.max(width, height) / 512) ** 2));
   for (let seed = 0; seed < mask.length; seed++) {
     if (!mask[seed] || seen[seed]) continue;
     const pixels = [seed];
@@ -300,7 +406,7 @@ function maskComponents(mask, { width, height }) {
         pixels.push(next);
       }
     }
-    if (pixels.length >= 40) components.push({ pixels, minX, minY, maxX, maxY });
+    if (pixels.length >= minimumArea) components.push({ pixels, minX, minY, maxX, maxY });
   }
   return components.sort((a, b) => b.pixels.length - a.pixels.length);
 }
@@ -339,14 +445,20 @@ async function masksFromBoxes(boxes, size, report, mask) {
   if (!boxes.length) return mask;
   const combined = mask ?? new Uint8Array(size.width * size.height);
   for (const box of boxes) {
-    const region = await boxMask(box, size, report);
+    const key = [box.x, box.y, box.endX, box.endY].join(',');
+    let region = boxMasks.get(key);
+    if (!region) {
+      region = await boxMask(box, size, report);
+      if (boxMasks.size >= 6) boxMasks.delete(boxMasks.keys().next().value);
+      boxMasks.set(key, region);
+    }
     for (let i = 0; i < region.length; i++) combined[i] |= region[i];
   }
   return combined;
 }
 
 async function isolate({ text, points }, report) {
-  const fit = 512 / Math.max(image.width, image.height);
+  const fit = Math.min(1, 1800 / Math.max(image.width, image.height));
   const width = Math.max(1, Math.round(image.width * fit));
   const height = Math.max(1, Math.round(image.height * fit));
   const size = { width, height };

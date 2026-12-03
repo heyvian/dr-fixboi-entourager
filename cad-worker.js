@@ -1,7 +1,11 @@
-import { drawingScale, spans, units } from './geometry.js';
+import { drawingScale, spans, svgGeometry, units } from './geometry.js';
 
 self.onmessage = async ({ data }) => {
   try {
+    if (data.format === 'svg') {
+      self.postMessage({ file: svgGeometry(data.result, data) });
+      return;
+    }
     const { buildCad } = await import('./cad.js?v=isolation');
     const file = buildCad(data, { drawingScale, spans, units });
     if (typeof file === 'string') self.postMessage({ file });

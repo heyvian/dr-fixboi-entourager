@@ -2,7 +2,7 @@ const emptyText = () => ({ keep: '', remove: '' });
 const defaultStatus = 'Click or drag a box to select an object, or describe it in the text panel.';
 const $ = id => document.getElementById(id);
 
-export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
+export function createSelectionGuide({ image, onModeChange, onMaskChange, onActivityChange }) {
   const tools = [...document.querySelectorAll('[data-isolation-tool]')];
   const surface = $('isolation-surface');
   const canvas = $('isolation-mask');
@@ -13,7 +13,7 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
   let sourceKey = 0;
   let revision = 0;
   let editing = false;
-  let pending = false;
+  let activity = null;
   let tool = 'keep';
   let points = [];
   let text = emptyText();
@@ -44,10 +44,25 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
 
   function updateControls() {
     const typed = typedText();
-    $('isolation-find').disabled = !(typed.keep || typed.remove || text.keep || text.remove);
-    $('isolation-apply').disabled = pending || !mask?.selected || textChanged();
+    $('isolation-find').disabled = !(typed.keep || typed.remove || text.keep || text.remove)
+      || (activity?.kind === 'text' && !textChanged());
+    $('isolation-apply').disabled = Boolean(activity) || !mask?.selected || textChanged();
     $('isolation-undo').disabled = !points.length;
     $('isolation-clear').disabled = !hasPrompts() && !textChanged();
+  }
+
+  function setActivity(next) {
+    activity = next;
+    const textBusy = activity?.kind === 'text';
+    const percent = textBusy ? activity.percent : undefined;
+    $('isolation-text-ring').hidden = !textBusy;
+    $('isolation-text-progress').hidden = !textBusy;
+    $('isolation-text-stage').textContent = textBusy ? activity.message : '';
+    const bar = $('isolation-text-bar');
+    bar.hidden = !Number.isFinite(percent);
+    if (!bar.hidden) bar.value = percent;
+    updateControls();
+    onActivityChange();
   }
 
   function paintMask() {
@@ -120,8 +135,8 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
   function close({ focus = false } = {}) {
     if (!editing) return;
     editing = false;
-    pending = false;
     revision++;
+    setActivity(null);
     onModeChange(false);
     if (focus) $('isolation-open').focus({ preventScroll: true });
   }
@@ -130,8 +145,8 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
     sourceKey++;
     revision++;
     prepared = null;
-    pending = false;
     editing = false;
+    setActivity(null);
     applied = null;
     mask = null;
     points = [];
@@ -142,11 +157,14 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
   }
 
   function startWorker() {
-    worker = new Worker(new URL('./isolation-worker.js?v=isolation', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./isolation-worker.js?v=trace-tools', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.id !== revision || !editing) return;
-      if (data.message) { showStatus(data.message); return; }
-      pending = false;
+      if (data.message) {
+        showStatus(data.message);
+        setActivity({ ...activity, message: data.message, percent: data.percent });
+        return;
+      }
       if (data.error) {
         const error = text.keep || text.remove
           ? 'Could not finish text selection. Retry the text preview or clear it and use clicks.'
@@ -158,21 +176,20 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
         const percent = mask.selected ? Math.max(1, Math.round(mask.selected / mask.pixels.length * 100)) : 0;
         showStatus(percent ? `${percent}% of the image selected. Refine the mask or trace it.` : 'Nothing selected. Try a different phrase or add a Keep point.');
       }
-      updateControls();
+      setActivity(null);
     };
     worker.onerror = () => {
       worker.terminate();
       worker = null;
       prepared = null;
-      pending = false;
       if (editing) showStatus('The isolation model could not start in this browser.', true);
-      updateControls();
+      setActivity(null);
     };
   }
 
   async function sendImage(key) {
     await image.decode();
-    const scale = Math.min(1, 1024 / Math.max(image.naturalWidth, image.naturalHeight));
+    const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
     const bitmap = await createImageBitmap(image, {
       resizeWidth: Math.max(1, Math.round(image.naturalWidth * scale)),
       resizeHeight: Math.max(1, Math.round(image.naturalHeight * scale)),
@@ -182,15 +199,15 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
     worker.postMessage({ image: bitmap, imageKey: key }, [bitmap]);
   }
 
-  async function run() {
+  async function run(kind = 'area') {
     const id = ++revision;
     const key = sourceKey;
     mask = null;
     paintMask();
-    pending = hasPrompts();
-    updateControls();
-    if (!pending) { showStatus(defaultStatus); return; }
-    showStatus('Preparing object isolation…');
+    if (!hasPrompts()) { showStatus(defaultStatus); setActivity(null); return; }
+    const message = kind === 'text' ? 'Starting text selection…' : 'Selecting objects…';
+    showStatus(message);
+    setActivity({ kind, message });
     try {
       if (!worker) startWorker();
       prepared ??= sendImage(key).catch(error => {
@@ -203,9 +220,8 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
       }
     } catch {
       if (id !== revision || !editing) return;
-      pending = false;
       showStatus('Could not prepare this image for isolation. Try re-uploading it.', true);
-      updateControls();
+      setActivity(null);
     }
   }
 
@@ -220,7 +236,7 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
     run();
   });
   $('isolation-apply').addEventListener('click', () => {
-    if (!mask?.selected || pending || textChanged()) return;
+    if (!mask?.selected || activity || textChanged()) return;
     applied = { mask, points: [...points], text: { ...text } };
     onMaskChange(true);
     close({ focus: true });
@@ -234,7 +250,7 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
   $('isolation-text-form').addEventListener('submit', event => {
     event.preventDefault();
     text = typedText();
-    run();
+    run('text');
   });
   for (const field of Object.values(textFields)) field.addEventListener('input', updateControls);
   for (const button of tools) button.addEventListener('click', () => {
@@ -304,6 +320,7 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange }) {
   return {
     syncView, close, reset,
     get editing() { return editing; },
+    get activity() { return activity; },
     get mask() { return applied?.mask; },
     get outlineMode() { return applied?.mask.subject ? $('subject-output').value : 'detail'; },
   };

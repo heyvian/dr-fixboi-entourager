@@ -1,12 +1,12 @@
 import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=isolation';
-import { buildOrthographicViews, fitGuides, guideFaces, guideLabel, validGuides, viewNames } from './orthographic.js?v=isolation';
-import { createSelectionGuide } from './selection-guide.js';
+import { fitGuides, guideFaces, guideLabel, validGuides, viewNames } from './orthographic.js?v=isolation';
+import { createSelectionGuide } from './selection-guide.js?v=trace-tools';
 import { randomSampleDrawing } from './sample-drawing.js';
 
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');
 const sheet = $('sheet');
-const defaults = { mode: 'auto', fidelity: 72, threshold: 64, weight: 1.2, hatch: 'diagonal', spacing: 8 };
+const defaults = { mode: 'auto', fidelity: 72, threshold: 64, weight: 1.2, hatch: 'diagonal', spacing: 8, blend: 50, smoothing: 0, cleanup: 0 };
 const settings = Object.fromEntries(Object.keys(defaults).map(key => [key, $(key)]));
 const scaleFields = { width: $('scale-width'), height: $('scale-height') };
 const viewButtons = [...document.querySelectorAll('[data-view]')];
@@ -33,7 +33,10 @@ let quality = 'basic';
 let generation = 0;
 let loadTicket = 0;
 let tracePending = false;
-let exporting = false;
+let projectionPending = false;
+let projectionRequest = 0;
+let openingImage = '';
+let exporting = '';
 let traceTimer;
 let statusTimer;
 let zoom = 1;
@@ -47,12 +50,14 @@ function settingsValues() {
 
 function syncSettings() {
   const values = settingsValues();
-  for (const input of [settings.fidelity, settings.threshold, settings.weight, settings.spacing]) {
+  for (const input of Object.values(settings).filter(control => control.type === 'range')) {
     const value = input.valueAsNumber;
     const progress = (value - Number(input.min)) / (Number(input.max) - Number(input.min)) * 100;
     input.style.setProperty('--progress', `${progress}%`);
-    $(`${input.id}-value`).value = input === settings.fidelity || input === settings.threshold ? `${value}%` : `${value} px`;
+    $(`${input.id}-value`).value = input === settings.weight || input === settings.spacing ? `${value} px` : `${value}%`;
   }
+  $('hybrid-blend').hidden = !values.mode.startsWith('hybrid-');
+  $('blend-detail-label').textContent = values.mode === 'hybrid-ink' ? 'Ink strokes' : 'Photo edges';
   settings.spacing.disabled = values.hatch === 'none';
   $('hatch-spacing').classList.toggle('is-disabled', settings.spacing.disabled);
   return values;
@@ -81,6 +86,7 @@ function markReady() {
   $('path-count').textContent = '';
   if (selection.editing) { status('Selecting objects'); return; }
   if (editingGuides) { status('Adjusting guides'); return; }
+  if (projectionPending) { status('Generating views…'); return; }
   if (!drawing?.bounds) {
     if (experimental && traceResult?.bounds) status('No view generated');
     return;
@@ -91,10 +97,25 @@ function markReady() {
 }
 
 function syncExport() {
-  $('export').disabled = !activeDrawing()?.bounds || editingGuides || selection.editing || tracePending || exporting
+  $('export').disabled = !activeDrawing()?.bounds || editingGuides || selection.editing || tracePending || projectionPending || openingImage || exporting
     || Object.values(scaleFields).some(input => input.getAttribute('aria-invalid') === 'true');
   if ($('export').disabled) showExport(false);
   $('export-label').textContent = exporting ? 'Exporting…' : 'Export';
+  $('export-ring').hidden = !exporting;
+  $('export-icon').hidden = Boolean(exporting);
+  syncActivity();
+}
+
+function syncActivity() {
+  const selectionJob = selection.activity;
+  const message = openingImage || selectionJob?.message || (exporting ? `Preparing ${exporting.toUpperCase()}…` : '')
+    || (tracePending ? 'Tracing image…' : '') || (projectionPending ? 'Generating views…' : '');
+  $('workspace-progress').hidden = !message;
+  $('workspace-progress-label').textContent = message;
+  const bar = $('workspace-progress-bar');
+  bar.hidden = Boolean(openingImage) || !Number.isFinite(selectionJob?.percent);
+  if (!bar.hidden) bar.value = selectionJob.percent;
+  $('vector-preview').setAttribute('aria-busy', String(Boolean(openingImage || tracePending || projectionPending)));
 }
 
 function showExport(show) {
@@ -104,8 +125,17 @@ function showExport(show) {
 
 function startTraceWorker() {
   worker?.terminate();
-  worker = new Worker('trace-worker.js?v=isolation');
+  worker = new Worker('trace-worker.js?v=trace-tools');
   worker.onmessage = ({ data }) => {
+    if (data.kind === 'projection') {
+      if (data.id !== projectionRequest) return;
+      projectionPending = false;
+      projection = data.result;
+      markReady();
+      if (data.error) status('Could not generate views', 'error');
+      renderWorkspace();
+      return;
+    }
     if (data.id !== generation) return;
     tracePending = false;
     if (data.error) {
@@ -131,6 +161,7 @@ function startTraceWorker() {
   };
   worker.onerror = () => {
     tracePending = false;
+    projectionPending = false;
     $('path-count').textContent = '';
     traceResult = null;
     projection = null;
@@ -146,6 +177,9 @@ function requestTrace(delay = 0) {
   const id = ++generation;
   clearTimeout(traceTimer);
   tracePending = true;
+  projectionRequest++;
+  projectionPending = false;
+  $('canvas-message').hidden = true;
   syncExport();
   status('Tracing…');
   const payload = { id, settings: { ...values, quality, outlineMode: selection.outlineMode }, selection: selection.mask };
@@ -258,6 +292,9 @@ function changeZoom(value) {
 
 async function openImage(url, file, example) {
   const ticket = ++loadTicket;
+  openingImage = example ? 'Preparing sample…' : 'Opening image…';
+  status(openingImage);
+  syncExport();
   try {
     const image = new Image();
     image.src = url;
@@ -300,7 +337,7 @@ async function openImage(url, file, example) {
     sheet.style.setProperty('--split', '50%');
     setView('vector');
     changeZoom(1);
-    showCanvasMessage('Tracing image…');
+    showCanvasMessage('');
     updateScale();
     requestTrace();
     return true;
@@ -310,8 +347,19 @@ async function openImage(url, file, example) {
       showCanvasMessage('Upload an image to begin.');
       status('Waiting for image');
     }
+    if (source) {
+      if (tracePending) status('Tracing…');
+      else if (projectionPending) status('Generating views…');
+      else if (activeDrawing()?.bounds) markReady();
+      else status('No linework found');
+    }
     if (file) uploadError('This image could not be opened. Try a PNG, JPG, WebP or SVG.');
     return false;
+  } finally {
+    if (ticket === loadTicket) {
+      openingImage = '';
+      syncExport();
+    }
   }
 }
 
@@ -341,9 +389,9 @@ function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 15_000);
 }
 
-function makeCad(payload) {
+function makeExport(payload) {
   return new Promise((resolve, reject) => {
-    const cadWorker = new Worker('cad-worker.js?v=isolation', { type: 'module' });
+    const cadWorker = new Worker('cad-worker.js?v=trace-tools', { type: 'module' });
     cadWorker.onmessage = ({ data }) => {
       cadWorker.terminate();
       if (data.error) reject(new Error(data.error));
@@ -351,7 +399,7 @@ function makeCad(payload) {
     };
     cadWorker.onerror = () => {
       cadWorker.terminate();
-      reject(new Error('CAD export failed to start.'));
+      reject(new Error('Export failed to start.'));
     };
     cadWorker.postMessage(payload);
   });
@@ -367,11 +415,11 @@ async function exportDrawing(format) {
   const exportUnit = unit;
   const startedAt = generation;
   const mime = { svg: 'image/svg+xml', dxf: 'application/dxf', dwg: 'application/acad' };
-  exporting = true;
+  exporting = format;
+  status(`Preparing ${format.toUpperCase()}…`);
   syncExport();
   try {
-    const contents = format === 'svg' ? svgGeometry(result, { calibration: scale, unit: exportUnit, weight })
-      : await makeCad({ result, calibration: scale, unit: exportUnit, format, weight });
+    const contents = await makeExport({ result, calibration: scale, unit: exportUnit, format, weight });
     download(new Blob([contents], { type: mime[format] }), `${name}-${suffix}.${format}`);
     if (generation === startedAt) {
       status(`${format.toUpperCase()} downloaded`, 'ready');
@@ -381,7 +429,7 @@ async function exportDrawing(format) {
     console.error(error);
     if (generation === startedAt) status(`${format.toUpperCase()} export failed`, 'error');
   } finally {
-    exporting = false;
+    exporting = '';
     syncExport();
     $('export').focus({ preventScroll: true });
   }
@@ -479,11 +527,14 @@ viewport.addEventListener('lostpointercapture', () => {
 new ResizeObserver(updateViewport).observe(viewport);
 
 function generateProjection() {
-  if (!experimental || !traceResult?.bounds) return;
+  const id = ++projectionRequest;
+  projectionPending = false;
+  if (!experimental || !traceResult?.bounds || tracePending) return;
   const sourceView = $('source-view').value;
   guidePoints ??= fitGuides(traceResult, sourceView);
   const options = { points: guidePoints, sourceView, ...proportions };
-  projection = buildOrthographicViews(traceResult, options);
+  projectionPending = true;
+  worker.postMessage({ kind: 'projection', id, options });
 }
 
 function renderWorkspace() {
@@ -507,6 +558,7 @@ function renderWorkspace() {
   if (experimental) {
     const description = $('projection-description');
     if (editingGuides) description.textContent = 'Place the handles on the outer corners of the visible faces.';
+    else if (projectionPending) description.textContent = 'Generating views…';
     else if (!drawing) description.textContent = 'Load an image with visible outer edges to estimate views.';
     else if (drawing.inferred) description.textContent = `${viewNames[activeProjection]} · Inferred outline`;
     else description.textContent = `${activeProjection === 'plan' ? 'Roof plan' : viewNames[activeProjection]} · Traced from the source`;
@@ -589,9 +641,14 @@ $('experimental').addEventListener('click', () => {
 });
 for (const button of projectionButtons) button.addEventListener('click', () => {
   activeProjection = button.dataset.projection;
+  const wasEditing = editingGuides;
   editingGuides = false;
   changeZoom(1);
-  refreshWorkspace();
+  if (wasEditing) refreshWorkspace();
+  else {
+    if (!tracePending) markReady();
+    renderWorkspace();
+  }
 });
 $('source-view').addEventListener('change', () => {
   guidePoints = null;
@@ -618,6 +675,7 @@ $('fit-guides').addEventListener('click', () => {
 
 const selection = createSelectionGuide({
   image: $('source-preview'),
+  onActivityChange: syncActivity,
   onModeChange(editing) {
     if (editing) editingGuides = false;
     changeZoom(1);

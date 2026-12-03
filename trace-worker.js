@@ -2,16 +2,24 @@ const DIR_X = [1, 1, 0, -1, -1, -1, 0, 1];
 const DIR_Y = [0, 1, 1, 1, 0, -1, -1, -1];
 const bitCounts = Uint8Array.from({ length: 256 }, (_, n) => n.toString(2).replaceAll('0', '').length);
 let source;
+let latestTrace;
 
-self.onmessage = ({ data }) => {
+self.onmessage = async ({ data }) => {
   if (data.image) {
     source = data.image;
     return;
   }
   try {
-    self.postMessage({ id: data.id, result: trace(source, data.settings, data.selection) });
+    if (data.kind === 'projection') {
+      const drawing = latestTrace;
+      const { buildOrthographicViews } = await import('./orthographic.js?v=isolation');
+      self.postMessage({ kind: data.kind, id: data.id, result: buildOrthographicViews(drawing, data.options) });
+      return;
+    }
+    latestTrace = trace(source, data.settings, data.selection);
+    self.postMessage({ id: data.id, result: latestTrace });
   } catch (error) {
-    self.postMessage({ id: data.id, error: error.message });
+    self.postMessage({ kind: data.kind, id: data.id, error: error.message });
   }
 };
 
@@ -178,7 +186,7 @@ function simplify(points, tolerance) {
   return simplified;
 }
 
-function followStrokes(mask, w, h, fidelity, allowed) {
+function followStrokes(mask, w, h, { fidelity, smoothing = 0, cleanup = 0 }, allowed) {
   const stride = w + 2;
   const offsets = DIR_X.map((x, i) => x + DIR_Y[i] * stride);
   const edges = new Uint8Array(mask.length);
@@ -192,7 +200,7 @@ function followStrokes(mask, w, h, fidelity, allowed) {
   }
   const visited = new Uint8Array(mask.length);
   const tolerance = 2.6 - fidelity * 0.022;
-  const minLength = 9.5 - fidelity * 0.078;
+  const minLength = 9.5 - fidelity * 0.078 + cleanup / 100 * Math.max(w, h) * 0.027;
   const paths = [];
   function follow(start, direction) {
     let i = start;
@@ -210,8 +218,11 @@ function followStrokes(mask, w, h, fidelity, allowed) {
     }
     // Keep short connections between junctions even at lower fidelity.
     if (steps < minLength && !(bitCounts[edges[start]] > 2 && bitCounts[edges[i]] > 2)) return;
-    let path = simplify(points, tolerance);
-    if (allowed && !withinSelection(path, allowed, w, h)) path = points;
+    const regular = simplify(points, tolerance);
+    let path = smoothing ? simplify(smoothStroke(points, smoothing), tolerance * (1 - smoothing * 0.004)) : regular;
+    if (allowed && !withinSelection(path, allowed, w, h)) {
+      path = withinSelection(regular, allowed, w, h) ? regular : points;
+    }
     if (path.length > 4 || path[0] !== path[2] || path[1] !== path[3]) paths.push(path);
   }
   function walk(junctionsOnly) {
@@ -312,7 +323,7 @@ function withinSelection(path, allowed, w, h) {
   return true;
 }
 
-function subjectOutlines({ subject, removed, width, height }, w, h, fidelity) {
+function subjectOutlines({ subject, removed, width, height }, w, h, { fidelity, smoothing = 0, cleanup = 0 }) {
   // Clockwise pixel edges preserve the silhouette and keep real holes, such as gaps between limbs.
   const stride = width + 1;
   const edges = new Uint8Array(stride * (height + 1));
@@ -350,14 +361,16 @@ function subjectOutlines({ subject, removed, width, height }, w, h, fidelity) {
         direction = [(direction + 1) % 4, direction, (direction + 3) % 4]
           .find(next => edges[vertex] & (1 << next));
       } while (direction !== undefined);
-      if (Math.abs(area) < 26 || vertex !== start) continue;
+      const areaScale = width * height / (w * h);
+      if (Math.abs(area) < (26 + cleanup * 0.8) * areaScale || vertex !== start) continue;
       const gap = ring.findIndex(edge => edge.cut);
       const ordered = gap < 0 ? ring : [...ring.slice(gap + 1), ...ring.slice(0, gap + 1)];
       let points = [];
       const flush = () => {
         if (points.length >= 4) {
-          const simple = simplify(points, 1.65 - 0.011 * fidelity);
-          outlines.push(simple.map((value, i) => value * (i % 2 ? h / height : w / width)));
+          const scaled = points.map((value, i) => value * (i % 2 ? h / height : w / width));
+          const smoothed = smoothing ? smoothStroke(scaled, smoothing) : scaled;
+          outlines.push(simplify(smoothed, 1.65 - 0.011 * fidelity));
         }
         points = [];
       };
@@ -372,15 +385,123 @@ function subjectOutlines({ subject, removed, width, height }, w, h, fidelity) {
   return outlines;
 }
 
+function smoothStroke(points, amount) {
+  const closed = points[0] === points.at(-2) && points[1] === points.at(-1);
+  const count = points.length / 2 - Number(closed);
+  if (count < 3) return points;
+  const strength = 0.44 * amount / 100;
+  const passes = Math.ceil(amount / 28);
+  let current = points;
+  for (let pass = 0; pass < passes; pass++) {
+    const next = current.slice();
+    const radius = Math.min(2, Math.floor((count - 1) / 2));
+    for (let i = closed ? 0 : 1; i < (closed ? count : count - 1); i++) {
+      const before = 2 * (closed ? (i - radius + count) % count : Math.max(0, i - radius));
+      const after = 2 * (closed ? (i + radius) % count : Math.min(count - 1, i + radius));
+      const index = i * 2;
+      const ax = current[index] - current[before], ay = current[index + 1] - current[before + 1];
+      const bx = current[after] - current[index], by = current[after + 1] - current[index + 1];
+      const length = Math.hypot(ax, ay) * Math.hypot(bx, by);
+      // Avoid pulling crisp corners or joining separate strokes across their endpoints.
+      if (!length || (ax * bx + ay * by) / length < 0.42) continue;
+      const previous = 2 * ((i - 1 + count) % count), following = 2 * ((i + 1) % count);
+      next[index] += strength * ((current[previous] + current[following]) / 2 - current[index]);
+      next[index + 1] += strength * ((current[previous + 1] + current[following + 1]) / 2 - current[index + 1]);
+    }
+    if (closed) { next[count * 2] = next[0]; next[count * 2 + 1] = next[1]; }
+    current = next;
+  }
+  return current;
+}
+
+function boxBlur(gray, w, h, radius) {
+  const row = new Float32Array(gray.length);
+  const result = new Uint8Array(gray.length);
+  const diameter = 2 * radius + 1;
+  for (let y = 0; y < h; y++) {
+    const offset = y * w;
+    let sum = 0;
+    for (let i = -radius; i <= radius; i++) sum += gray[offset + Math.max(0, Math.min(w - 1, i))];
+    for (let x = 0; x < w; x++) {
+      row[offset + x] = sum / diameter;
+      sum += gray[offset + Math.min(w - 1, x + radius + 1)] - gray[offset + Math.max(0, x - radius)];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let sum = 0;
+    for (let i = -radius; i <= radius; i++) sum += row[Math.max(0, Math.min(h - 1, i)) * w + x];
+    for (let y = 0; y < h; y++) {
+      result[y * w + x] = Math.round(sum / diameter);
+      sum += row[Math.min(h - 1, y + radius + 1) * w + x] - row[Math.max(0, y - radius) * w + x];
+    }
+  }
+  return result;
+}
+
+function tonalMask(gray, w, h, threshold, fidelity) {
+  const radius = Math.max(1, Math.round(Math.max(w, h) / (235 + 2 * fidelity)));
+  const filtered = boxBlur(gray, w, h, radius);
+  const bands = 3 + Math.round(threshold / 28);
+  const step = 255 / bands;
+  const quantized = filtered.map(level => Math.min(bands - 1, Math.floor(level / step)));
+  const stride = w + 2;
+  const mask = new Uint8Array(stride * (h + 2));
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const band = quantized[i];
+      if ((x + 1 < w && band !== quantized[i + 1]) || (y + 1 < h && band !== quantized[i + w])) {
+        mask[(y + 1) * stride + x + 1] = 1;
+      }
+    }
+  }
+  return mask;
+}
+
+function straightRuns(strokes, w, h, fidelity, allowed) {
+  const minimum = Math.max(5, Math.max(w, h) * (0.023 - fidelity * 0.00013));
+  const lines = [];
+  for (const stroke of strokes) {
+    const fit = simplify(stroke, 1.8 + (100 - fidelity) * 0.015);
+    for (let i = 0; i + 3 < fit.length; i += 2) {
+      const line = fit.slice(i, i + 4);
+      if (Math.hypot(line[2] - line[0], line[3] - line[1]) < minimum) continue;
+      if (!allowed || withinSelection(line, allowed, w, h)) lines.push(line);
+    }
+  }
+  return lines;
+}
+
+function traceMask(gray, w, h, mode, { threshold, fidelity, quality, blend = 50 }) {
+  const edges = quality === 'advanced' ? guidedPhotoMask : photoMask;
+  if (mode === 'drawing') return drawingMask(gray, w, h, threshold);
+  if (mode === 'photo') return edges(gray, w, h, threshold);
+  if (mode === 'structure') {
+    const softened = boxBlur(gray, w, h, Math.max(1, Math.round(Math.max(w, h) / 680)));
+    return edges(softened, w, h, Math.max(0, threshold - 8));
+  }
+  if (mode === 'tones' || blend === 0) return tonalMask(gray, w, h, threshold, fidelity);
+  const detail = mode === 'hybrid-ink' ? drawingMask : edges;
+  const mask = detail(gray, w, h, Math.max(0, threshold - (100 - blend) * 0.45));
+  if (blend === 100) return mask;
+  const tones = tonalMask(gray, w, h, Math.max(0, threshold - blend * 0.5), fidelity);
+  const stride = w + 2;
+  const combined = mask.slice();
+  for (let i = stride + 1; i < mask.length - stride - 1; i++) {
+    if (!tones[i] || mask[i] || mask[i - 1] || mask[i + 1] || mask[i - stride] || mask[i + stride]) continue;
+    combined[i] = 1;
+  }
+  return combined;
+}
+
 function trace(image, settings, selection) {
   const { gray, w, h } = grayscale(image, settings.fidelity);
   const mode = settings.mode === 'auto' ? detectMode(gray) : settings.mode;
-  const outlines = selection?.subject && settings.outlineMode !== 'detail' ? subjectOutlines(selection, w, h, settings.fidelity) : [];
+  const outlines = selection?.subject && settings.outlineMode !== 'detail' ? subjectOutlines(selection, w, h, settings) : [];
   if (settings.outlineMode === 'outline' && selection?.subject) {
     return { width: w, height: h, lines: [], hatches: [], outlines, mode, bounds: boundsOf([outlines]) };
   }
-  const mask = mode === 'drawing' ? drawingMask(gray, w, h, settings.threshold)
-    : settings.quality === 'advanced' ? guidedPhotoMask(gray, w, h, settings.threshold) : photoMask(gray, w, h, settings.threshold);
+  const mask = traceMask(gray, w, h, mode, settings);
   const allowed = selection ? selectionPixels(selection, w, h) : null;
   if (allowed) {
     for (let y = 0; y < h; y++) {
@@ -388,8 +509,9 @@ function trace(image, settings, selection) {
     }
   }
   thin(mask, w, h);
-  const lines = followStrokes(mask, w, h, settings.fidelity, allowed);
-  if (settings.quality === 'advanced') {
+  const strokes = followStrokes(mask, w, h, settings, allowed);
+  const lines = mode === 'structure' ? straightRuns(strokes, w, h, settings.fidelity, allowed) : strokes;
+  if (settings.quality === 'advanced' || mode === 'structure') {
     const end = lines.length;
     connectAlignedStrokes(lines, settings.fidelity);
     if (allowed) {

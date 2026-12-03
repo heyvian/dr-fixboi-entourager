@@ -3,14 +3,15 @@
 Traceform Entourager turns drawings and photos into editable linework in your browser. Drop a PNG, JPG, WebP or SVG onto the preview, adjust the trace, and export SVG, DXF or DWG. A randomly generated animal cyclist drawing starts each session.
 
 - **Basic** traces dark strokes in drawings and visible edges in photos. **Advanced** uses [JSFeat](https://github.com/inspirit/jsfeat) for photo-edge detection and can bridge short gaps between aligned strokes. The trace follows the geometry visible in the image.
-- Adjust fidelity, threshold, line weight, and hatch pattern. Hatches trace broad shaded regions as editable paths on their own layer.
+- **Trace mode** includes ink centerlines, photo edges, structural lines, tonal contours, and hybrids that blend tones with ink or photo detail. Use **Hybrid blend** to change the balance.
+- Adjust fidelity, threshold, line weight, smoothing, short-stroke removal, and hatch pattern. Smoothing keeps sharp corners and connected endpoints. Hatches trace broad shaded regions as editable paths on their own layer.
 - **Scale guide** fits the bounds of the generated geometry. Select units and enter one known overall width or height. The other dimension follows proportionally. SVG exports carry physical width and height, and DXF and DWG carry model-space coordinates and insertion units. The guide stays in the preview. Files exported before calibration use pixel coordinates in SVG and unitless CAD coordinates.
 
 ## Guide the drawing
 
 In **Advanced**, choose **Guide the drawing**. Enter short phrases for what to keep or exclude, click a subject, or drag a box around it. The preview shades the excluded pixels. Use the **Keep** and **Remove** tools to refine the mask, then choose **Trace selection**. **Subject trace** controls whether a kept subject produces an outline, interior details, or both. The mask and outline use the visible pixels of the source image, including when foreground objects occlude it.
 
-The app runs [SlimSAM](https://huggingface.co/Xenova/slimsam-77-uniform) for click and box selection and [CLIPSeg](https://huggingface.co/Xenova/clipseg-rd64-refined) for short text prompts. Both use ONNX Runtime Web in a browser worker. The pinned 139 MB text model downloads from Hugging Face on first use. Images and prompt text stay on the device. Bundled assets include their license and notice files under `vendor/isolation`.
+The app runs [SlimSAM](https://huggingface.co/Xenova/slimsam-77-uniform) for click and box selection and [CLIPSeg](https://huggingface.co/Xenova/clipseg-rd64-refined) for short text prompts. Both use ONNX Runtime Web in a browser worker. Box selections and text matches are refined on crops of the source, with masks up to 1,800 pixels on their long edge. Progress is shown while processing and during the first text-model download. The pinned 139 MB text model downloads from Hugging Face on first use. Images and prompt text stay on the device. Bundled assets include their license and notice files under `vendor/isolation`.
 
 ## Experimental views
 

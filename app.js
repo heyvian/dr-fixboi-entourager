@@ -1,7 +1,7 @@
 import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=isolation';
 import { fitGuides, guideFaces, guideLabel, validGuides, viewNames } from './orthographic.js?v=isolation';
 import { createSelectionGuide } from './selection-guide.js?v=trace-tools';
-import { randomSampleDrawing } from './sample-drawing.js';
+import { randomSampleDrawing } from './sample-drawing.js?v=cyclists';
 
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');

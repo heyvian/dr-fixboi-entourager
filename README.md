@@ -20,7 +20,7 @@ Each selected view exports to SVG, DXF, or DWG. Scale calibration in an experime
 
 ## GitHub Pages
 
-[Open Traceform](https://heyvian.github.io/dr-fixboi-enterouger/). GitHub Pages serves the static files from the root of `main`.
+[Open Traceform](https://heyvian.github.io/dr-fixboi-entourager/). GitHub Pages serves the static files from the root of `main`.
 
 ## Run locally
 

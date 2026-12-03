@@ -19,9 +19,12 @@ self.onmessage = async ({ data }) => {
     }
     latestTraceId = data.id;
     const image = source;
-    const fit = data.settings.quality === 'advanced' ? (await import('./stroke-fitting.js?v=geometry-fit')).fitDrawing : null;
+    const [fitter, structure] = data.settings.quality === 'advanced' ? await Promise.all([
+      import('./stroke-fitting.js?v=photo-structure'),
+      import('./structural-lines.js?v=photo-structure'),
+    ]) : [];
     if (latestTraceId !== data.id) return;
-    latestTrace = trace(image, data.settings, data.selection, fit);
+    latestTrace = trace(image, data.settings, data.selection, fitter?.fitDrawing, structure);
     self.postMessage({ id: data.id, result: latestTrace });
   } catch (error) {
     self.postMessage({ kind: data.kind, id: data.id, error: error.message });
@@ -296,16 +299,20 @@ function boundsOf(layers) {
   return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
 }
 
-function selectionPixels(selection, w, h) {
+function selectionPixels(selection, w, h, mask = selection.pixels) {
   const scaled = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const px = Math.floor((x + 0.5) / w * selection.width);
       const py = Math.floor((y + 0.5) / h * selection.height);
-      scaled[y * w + x] = selection.pixels[py * selection.width + px];
+      scaled[y * w + x] = mask[py * selection.width + px];
     }
   }
-  // Keep the tracing filter away from the edge of explicitly removed regions.
+  return scaled;
+}
+
+function insetMask(scaled, w, h) {
+  // Keep the detail tracing filter away from the edge of excluded regions.
   const allowed = scaled.slice();
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
@@ -314,6 +321,23 @@ function selectionPixels(selection, w, h) {
     }
   }
   return allowed;
+}
+
+function structuralScope(visible, removed, w, h, radius) {
+  const reach = visible.map(value => value ? 0 : radius + 1);
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) {
+      if (x) reach[i] = Math.min(reach[i], reach[i - 1] + 1);
+      if (y) reach[i] = Math.min(reach[i], reach[i - w] + 1);
+    }
+  }
+  for (let y = h - 1, i = reach.length - 1; y >= 0; y--) {
+    for (let x = w - 1; x >= 0; x--, i--) {
+      if (x + 1 < w) reach[i] = Math.min(reach[i], reach[i + 1] + 1);
+      if (y + 1 < h) reach[i] = Math.min(reach[i], reach[i + w] + 1);
+    }
+  }
+  return reach.map((distance, i) => Number(distance <= radius && !removed?.[i]));
 }
 
 function withinSelection(path, allowed, w, h) {
@@ -329,7 +353,12 @@ function withinSelection(path, allowed, w, h) {
   return true;
 }
 
-function subjectOutlines({ subject, removed, width, height }, w, h, { fidelity, smoothing = 0, cleanup = 0, quality }) {
+function subjectOutlines({ subject, removed, pixels, width, height }, w, h,
+  { fidelity, smoothing = 0, cleanup = 0, quality }, silhouette) {
+  if (silhouette) {
+    subject = pixels;
+    removed = null;
+  }
   // Clockwise pixel edges preserve the silhouette and keep real holes, such as gaps between limbs.
   const stride = width + 1;
   const edges = new Uint8Array(stride * (height + 1));
@@ -368,7 +397,8 @@ function subjectOutlines({ subject, removed, width, height }, w, h, { fidelity, 
           .find(next => edges[vertex] & (1 << next));
       } while (direction !== undefined);
       const areaScale = width * height / (w * h);
-      if (Math.abs(area) < (26 + cleanup * 0.8) * areaScale || vertex !== start) continue;
+      const minArea = silhouette ? 5 : 26 + cleanup * 0.8;
+      if (Math.abs(area) < minArea * areaScale || vertex !== start) continue;
       const gap = ring.findIndex(edge => edge.cut);
       const ordered = gap < 0 ? ring : [...ring.slice(gap + 1), ...ring.slice(0, gap + 1)];
       let points = [];
@@ -501,16 +531,43 @@ function traceMask(gray, w, h, mode, { threshold, fidelity, quality, blend = 50 
   return combined;
 }
 
-function trace(image, settings, selection, fit) {
+function trace(image, settings, selection, fit, structure) {
   const { gray, w, h } = grayscale(image, settings.fidelity, Boolean(fit));
   const mode = settings.mode === 'auto' ? detectMode(gray) : settings.mode;
-  const outlines = selection?.subject && settings.outlineMode !== 'detail' ? subjectOutlines(selection, w, h, settings) : [];
-  if (settings.outlineMode === 'outline' && selection?.subject) {
-    const result = { width: w, height: h, lines: [], hatches: [], outlines, mode, bounds: boundsOf([outlines]) };
+  const visible = selection ? selectionPixels(selection, w, h) : null;
+  const silhouette = Boolean(selection?.subject && settings.outlineMode === 'silhouette');
+  const hasOutline = selection?.subject && settings.outlineMode !== 'detail';
+  let outlines = hasOutline ? subjectOutlines(selection, w, h, settings, silhouette) : [];
+  const structuralPhoto = mode === 'photo' || mode === 'structure' || (mode === 'hybrid-photo' && settings.blend > 0);
+  const radius = Math.max(5, Math.min(12, Math.round(Math.max(w, h) * 0.011)));
+  let structural = [];
+  if (structure && structuralPhoto && !silhouette) {
+    const removed = selection?.removed ? selectionPixels(selection, w, h, selection.removed) : null;
+    const scope = hasOutline ? structuralScope(visible, removed, w, h, radius) : visible;
+    structural = structure.findStructuralLines(image, gray, w, h, { ...settings, mode }, scope);
+    if (hasOutline) {
+      outlines = outlines.map(path => {
+        const straightened = structure.straightenOutline(path, structural, radius);
+        return !removed || withinSelection(straightened, scope, w, h) ? straightened : path;
+      });
+    }
+    if (visible) structural = structure.trimStructuralLines(structural, visible, w, h, Boolean(hasOutline));
+  }
+  if (hasOutline && (settings.outlineMode === 'outline' || silhouette)) {
+    const result = { width: w, height: h, lines: [], hatches: [], outlines, silhouette, mode, bounds: boundsOf([outlines]) };
     return fit ? fit(result, settings) : result;
   }
+  const allowed = visible && insetMask(visible, w, h);
+  const strokes = mode === 'structure' && structure ? [] : traceDetail(gray, w, h, mode, settings, allowed, Boolean(fit));
+  const lines = structural.length ? structure.removeCoveredStrokes(strokes, structural) : strokes;
+  const hatches = makeHatches(gray, w, h, settings, allowed);
+  const result = { width: w, height: h, lines, hatches, outlines, mode };
+  return fit ? fit(result, settings, allowed && (path => withinSelection(path, allowed, w, h)), structural)
+    : { ...result, bounds: boundsOf([lines, hatches, outlines]) };
+}
+
+function traceDetail(gray, w, h, mode, settings, allowed, advanced) {
   const mask = traceMask(gray, w, h, mode, settings);
-  const allowed = selection ? selectionPixels(selection, w, h) : null;
   if (allowed) {
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) mask[(y + 1) * (w + 2) + x + 1] &= allowed[y * w + x];
@@ -521,16 +578,14 @@ function trace(image, settings, selection, fit) {
   const lines = mode === 'structure' ? straightRuns(strokes, w, h, settings.fidelity, allowed) : strokes;
   if (settings.quality === 'advanced' || mode === 'structure') {
     const end = lines.length;
-    connectAlignedStrokes(lines, settings.fidelity, Boolean(fit));
+    connectAlignedStrokes(lines, settings.fidelity, advanced);
     if (allowed) {
       for (const path of lines.splice(end)) {
         if (withinSelection(path, allowed, w, h)) lines.push(path);
       }
     }
   }
-  const hatches = makeHatches(gray, w, h, settings, allowed);
-  const result = { width: w, height: h, lines, hatches, outlines, mode, bounds: boundsOf([lines, hatches, outlines]) };
-  return fit ? fit(result, settings, allowed && (path => withinSelection(path, allowed, w, h))) : result;
+  return lines;
 }
 
 function guidedPhotoMask(gray, w, h, threshold) {

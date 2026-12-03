@@ -63,7 +63,12 @@ export function svgGeometry(result, { preview = false, calibration = null, unit 
   const size = preview ? '' : ` width="${boxWidth * absolute}${svgUnit}" height="${boxHeight * absolute}${svgUnit}"`;
   const linework = result.lines.map(path => `<path d="${strokeToPath(path)}"/>`).join('');
   const hatch = result.hatches.map(path => `<path d="${pointsToPath(path)}"/>`).join('');
-  const outline = result.outlines?.length ? `<g id="Outline" stroke="#161616" stroke-width="${weight * 1.45}">${result.outlines.map(path => `<path d="${strokeToPath(path)}"/>`).join('')}</g>` : '';
+  const outlines = result.outlines ?? [];
+  const outline = result.silhouette && outlines.length
+    ? `<path id="Silhouette" fill="#161616" fill-rule="evenodd" d="${outlines.map(strokeToPath).join('')}"/>`
+    : outlines.length
+      ? `<g id="Outline" stroke="#161616" stroke-width="${weight * 1.45}">${outlines.map(path => `<path d="${strokeToPath(path)}"/>`).join('')}</g>`
+      : '';
   const hatchWeight = Math.max(weight * 0.55, 0.3);
   return `<svg xmlns="http://www.w3.org/2000/svg"${size} viewBox="${minX} ${minY} ${boxWidth} ${boxHeight}" overflow="visible" fill="none" stroke-linecap="round" stroke-linejoin="round"><g id="Hatch" stroke="#525252" stroke-width="${hatchWeight}">${hatch}</g><g id="Linework" stroke="#161616" stroke-width="${weight}">${linework}</g>${outline}</svg>`;
 }

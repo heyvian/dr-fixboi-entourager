@@ -1,4 +1,4 @@
-import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=geometry-fit';
+import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=photo-structure';
 
 self.onmessage = async ({ data }) => {
   try {
@@ -6,7 +6,7 @@ self.onmessage = async ({ data }) => {
       self.postMessage({ file: svgGeometry(data.result, data) });
       return;
     }
-    const { buildCad } = await import('./cad.js?v=geometry-fit');
+    const { buildCad } = await import('./cad.js?v=photo-structure');
     const file = buildCad(data, { drawingScale, spans, units });
     if (typeof file === 'string') self.postMessage({ file });
     else self.postMessage({ file }, [file.buffer]);

@@ -8,7 +8,7 @@
   <title>Dr. Fixboi’s Traceform Entourager</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css?v=canvas-zoom">
-  <script type="module" src="app.js?v=geometry-fit"></script>
+  <script type="module" src="app.js?v=photo-structure"></script>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -185,11 +185,11 @@
               <button type="button" data-quality="basic" aria-pressed="true">Basic</button>
               <button type="button" data-quality="advanced" aria-pressed="false">Advanced</button>
             </div>
-            <p id="advanced-help" class="control-help" hidden>Fits editable straight lines, arcs, and smooth curves. Higher fidelity follows the source more closely.</p>
+            <p id="advanced-help" class="control-help" hidden>Finds long straight edges in photos and fits editable lines and curves.</p>
             <div class="isolation-entry" id="isolation-entry" hidden>
               <button class="button button-secondary" id="isolation-open" type="button" disabled><svg><use href="#i-selection"/></svg> Guide the drawing</button>
               <div class="applied-selection" id="isolation-applied" hidden><span><svg><use href="#i-check"/></svg>Selection applied</span><button type="button" class="reset-button" id="isolation-remove">Remove selection</button></div>
-              <div class="select-field" id="subject-output-field" hidden><label for="subject-output">Subject trace</label><span class="select-shell"><select id="subject-output"><option value="combined">Outline + details</option><option value="outline">Outline only</option><option value="detail">Details only</option></select><svg><use href="#i-chevron"/></svg></span></div>
+              <div class="select-field" id="subject-output-field" hidden><label for="subject-output">Subject trace</label><span class="select-shell"><select id="subject-output"><option value="combined">Outline + details</option><option value="outline">Outline only</option><option value="silhouette">Filled silhouette</option><option value="detail">Details only</option></select><svg><use href="#i-chevron"/></svg></span></div>
             </div>
             <div class="select-field">
               <label for="mode">Trace mode</label>

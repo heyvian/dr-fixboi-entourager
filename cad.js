@@ -1,5 +1,6 @@
-import { ACadVersion, Arc, CadDocument, Circle, DwgWriter, DxfWriter, Layer, Line, LwPolyline, Spline, SplineFlags, XY, XYZ } from './vendor/acad-ts.js';
-import { turn, wrapAngle } from './stroke-geometry.js?v=geometry-fit';
+import { ACadVersion, Arc, BoundaryPathFlags, CadDocument, Circle, DwgWriter, DxfWriter, Hatch, HatchBoundaryPath,
+  HatchBoundaryPathPolyline, HatchPatternType, Layer, Line, LwPolyline, Spline, SplineFlags, XY, XYZ } from './vendor/acad-ts.js';
+import { flattenStroke, turn, wrapAngle } from './stroke-geometry.js?v=geometry-fit';
 
 export function buildCad({ result, calibration, unit, format, weight }, { drawingScale, spans, units }) {
   const doc = new CadDocument();
@@ -14,6 +15,29 @@ export function buildCad({ result, calibration, unit, format, weight }, { drawin
   doc.header.modelSpaceExtMax = new XYZ(width * scale, height * scale, 0);
 
   const cadPoint = ([x, y]) => new XYZ((x - bounds.minX) * scale, (bounds.maxY - y) * scale, 0);
+
+  function addSilhouette(outlines) {
+    const layer = new Layer('Silhouette');
+    doc.layers.add(layer);
+    const fill = new Hatch();
+    fill.isSolid = true;
+    fill.patternType = HatchPatternType.SolidFill;
+    fill.layer = layer;
+    for (const stroke of outlines) {
+      const points = flattenStroke(stroke);
+      const loop = new HatchBoundaryPathPolyline();
+      loop.isClosed = true;
+      let area = 0;
+      for (let i = 0; i < points.length - 2; i += 2) {
+        area += points[i] * points[i + 3] - points[i + 2] * points[i + 1];
+        loop.vertices.push(cadPoint([points[i], points[i + 1]]));
+      }
+      const boundary = new HatchBoundaryPath([loop]);
+      boundary.flags = area > 0 ? BoundaryPathFlags.External : BoundaryPathFlags.Default;
+      fill.paths.push(boundary);
+    }
+    doc.modelSpace.entities.add(fill);
+  }
 
   function addLayer(name, strokes, displayWeight) {
     const layer = new Layer(name);
@@ -74,7 +98,10 @@ export function buildCad({ result, calibration, unit, format, weight }, { drawin
   }
   addLayer('Hatch', hatches, nearestWeight(weight * 14.55));
   addLayer('Linework', lines, nearestWeight(weight * 26.46));
-  if (result.outlines?.length) addLayer('Outline', result.outlines, nearestWeight(weight * 38.37));
+  if (result.outlines?.length) {
+    if (result.silhouette) addSilhouette(result.outlines);
+    else addLayer('Outline', result.outlines, nearestWeight(weight * 38.37));
+  }
   if (format === 'dwg') return DwgWriter.writeToBuffer(doc);
   const chunks = [];
   DxfWriter.writeToStream({ write: chunk => chunks.push(chunk) }, doc);

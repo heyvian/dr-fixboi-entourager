@@ -1,4 +1,4 @@
-import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=geometry-fit';
+import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=photo-structure';
 import { fitGuides, guideFaces, guideLabel, validGuides, viewNames } from './orthographic.js?v=geometry-fit';
 import { createSelectionGuide } from './selection-guide.js?v=geometry-fit';
 import { randomSampleDrawing } from './sample-drawing.js?v=cyclists';
@@ -130,7 +130,7 @@ function showExport(show) {
 
 function startTraceWorker() {
   worker?.terminate();
-  worker = new Worker('trace-worker.js?v=geometry-fit');
+  worker = new Worker('trace-worker.js?v=photo-structure');
   worker.onmessage = ({ data }) => {
     if (data.kind === 'projection') {
       if (data.id !== projectionRequest) return;
@@ -433,7 +433,7 @@ function download(blob, filename) {
 
 function makeExport(payload) {
   return new Promise((resolve, reject) => {
-    const cadWorker = new Worker('cad-worker.js?v=geometry-fit', { type: 'module' });
+    const cadWorker = new Worker('cad-worker.js?v=photo-structure', { type: 'module' });
     cadWorker.onmessage = ({ data }) => {
       cadWorker.terminate();
       if (data.error) reject(new Error(data.error));

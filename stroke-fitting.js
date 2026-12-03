@@ -257,12 +257,15 @@ function fitPath(path, tolerance) {
   return { start, segments, closed };
 }
 
-export function fitDrawing(drawing, settings, validate) {
+export function fitDrawing(drawing, settings, validate, structural = []) {
   const tolerance = 1.95 - settings.fidelity * 0.011 + (settings.smoothing ?? 0) * 0.008;
-  const lines = stitch(drawing.lines).map(path => {
+  const fitted = stitch(drawing.lines).map(path => {
     const fitted = fitPath(path, tolerance);
     return !validate || validate(flattenStroke(fitted)) ? fitted : path;
   });
+  const lines = [...structural.map(({ path }) => ({
+    start: path.slice(0, 2), segments: [lineTo(path.slice(2))], closed: false,
+  })), ...fitted];
   const outlines = drawing.outlines.map(path => fitPath(path, tolerance));
   return { ...drawing, lines, outlines, bounds: drawingBounds([lines, drawing.hatches, outlines]) };
 }

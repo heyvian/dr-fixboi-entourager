@@ -7,8 +7,8 @@
   <meta name="description" content="Isolate subjects in photos and drawings, then trace them into editable SVG and CAD linework.">
   <title>Dr. Fixboi’s Traceform Entourager</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=trace-tools">
-  <script type="module" src="app.js?v=cyclists"></script>
+  <link rel="stylesheet" href="styles.css?v=canvas-zoom">
+  <script type="module" src="app.js?v=canvas-zoom"></script>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -85,7 +85,8 @@
           </div>
           <p id="isolation-status" class="isolation-status" role="status" aria-live="polite"></p>
         </div>
-        <div class="viewport" id="viewport" data-mode="vector">
+        <div class="viewport" id="viewport" data-mode="vector" tabindex="0" role="region" aria-label="Drawing canvas" aria-describedby="canvas-navigation">
+          <p id="canvas-navigation" class="sr-only">Scroll or pinch to zoom. Drag to pan when zoomed. With the canvas focused, use plus and minus to zoom, arrow keys to pan, or zero to fit.</p>
           <span class="ruler ruler-top" aria-hidden="true"></span><span class="ruler ruler-side" aria-hidden="true"></span><span class="ruler-origin" aria-hidden="true"></span>
           <div class="sheet" id="sheet" hidden>
             <img id="source-preview" class="drawing" alt="Original source image" draggable="false">

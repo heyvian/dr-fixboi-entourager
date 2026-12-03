@@ -15,6 +15,8 @@ const ratioFields = { depth: $('depth-ratio'), height: $('height-ratio') };
 const qualityButtons = [...document.querySelectorAll('[data-quality]')];
 const exportMenu = $('export-formats');
 const formatNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const zoomLimits = { min: 0.5, max: 16 };
+const rulerSize = 24;
 
 let worker;
 let source;
@@ -42,6 +44,9 @@ let statusTimer;
 let zoom = 1;
 let pan = { x: 0, y: 0 };
 let panStart;
+const touchPoints = new Map();
+let pinching = false;
+let pinchFrame;
 let dragDepth = 0;
 
 function settingsValues() {
@@ -264,29 +269,66 @@ function updateCalibration(axis) {
   syncExport();
 }
 
+function viewportCenter() {
+  return { x: (viewport.clientWidth + rulerSize) / 2, y: (viewport.clientHeight + rulerSize) / 2 };
+}
+
+function viewportPoint(event) {
+  const bounds = viewport.getBoundingClientRect();
+  return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+}
+
+function canPan() {
+  return zoom !== 1 || pan.x !== 0 || pan.y !== 0;
+}
+
+function limitPan(panOffset, viewSize, drawingSize) {
+  // Always keep enough of the sheet in view to find it again after panning.
+  const visible = Math.min(48, viewSize / 2, drawingSize / 2);
+  const limit = Math.max(0, (viewSize + drawingSize) / 2 - visible);
+  return Math.max(-limit, Math.min(limit, panOffset));
+}
+
 function updateViewport() {
   if (!source) return;
   const margin = viewport.clientWidth < 520 || viewport.clientHeight < 400 ? 20 : 32;
-  const ruler = 24;
-  const availableWidth = Math.max(1, viewport.clientWidth - ruler - margin * 2);
-  const availableHeight = Math.max(1, viewport.clientHeight - ruler - margin * 2);
+  const viewportWidth = viewport.clientWidth - rulerSize;
+  const viewportHeight = viewport.clientHeight - rulerSize;
+  const availableWidth = Math.max(1, viewportWidth - margin * 2);
+  const availableHeight = Math.max(1, viewportHeight - margin * 2);
   const drawing = experimental && !editingGuides && !selection.editing ? activeDrawing() : null;
   const size = drawing ?? source;
   const fit = Math.min(availableWidth / size.width, availableHeight / size.height);
   const width = fit * size.width;
   const height = fit * size.height;
+  const center = viewportCenter();
+  pan.x = limitPan(pan.x, viewportWidth, width * zoom);
+  pan.y = limitPan(pan.y, viewportHeight, height * zoom);
   sheet.style.width = `${width}px`;
   sheet.style.height = `${height}px`;
-  sheet.style.transform = `translate(${(viewport.clientWidth + ruler - width * zoom) / 2 + pan.x}px, ${(viewport.clientHeight + ruler - height * zoom) / 2 + pan.y}px) scale(${zoom})`;
+  sheet.style.transform = `translate(${center.x - width * zoom / 2 + pan.x}px, ${center.y - height * zoom / 2 + pan.y}px) scale(${zoom})`;
   $('zoom-value').value = `${Math.round(zoom * 100)}%`;
-  $('zoom-in').disabled = zoom >= 4;
-  $('zoom-out').disabled = zoom <= 0.5;
-  viewport.classList.toggle('is-pannable', zoom > 1);
+  $('zoom-in').disabled = zoom >= zoomLimits.max;
+  $('zoom-out').disabled = zoom <= zoomLimits.min;
+  viewport.classList.toggle('is-pannable', canPan());
 }
 
-function changeZoom(value) {
-  zoom = Math.max(0.5, Math.min(4, value));
-  if (zoom <= 1) pan = { x: 0, y: 0 };
+function changeZoom(value, anchor = viewportCenter(), target = anchor) {
+  if (!source) return;
+  const next = Math.max(zoomLimits.min, Math.min(zoomLimits.max, value));
+  const factor = next / zoom;
+  const center = viewportCenter();
+  pan = {
+    x: target.x - center.x - (anchor.x - center.x - pan.x) * factor,
+    y: target.y - center.y - (anchor.y - center.y - pan.y) * factor,
+  };
+  zoom = next;
+  updateViewport();
+}
+
+function fitViewport() {
+  zoom = 1;
+  pan = { x: 0, y: 0 };
   updateViewport();
 }
 
@@ -336,7 +378,7 @@ async function openImage(url, file, example) {
     $('compare-slider').value = 50;
     sheet.style.setProperty('--split', '50%');
     setView('vector');
-    changeZoom(1);
+    fitViewport();
     showCanvasMessage('');
     updateScale();
     requestTrace();
@@ -469,7 +511,7 @@ for (const button of viewButtons) button.addEventListener('click', () => setView
 $('compare-slider').addEventListener('input', event => sheet.style.setProperty('--split', `${event.target.value}%`));
 $('zoom-in').addEventListener('click', () => changeZoom(zoom * 1.25));
 $('zoom-out').addEventListener('click', () => changeZoom(zoom / 1.25));
-$('zoom-fit').addEventListener('click', () => changeZoom(1));
+$('zoom-fit').addEventListener('click', fitViewport);
 for (const id of ['upload', 'replace']) $(id).addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', event => {
   uploadFile(event.target.files[0]);
@@ -509,20 +551,93 @@ viewport.addEventListener('drop', event => {
   viewport.classList.remove('is-dragover');
   uploadFile(event.dataTransfer.files[0]);
 });
+viewport.addEventListener('wheel', event => {
+  if (!source || !event.deltaY) return;
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+  const delta = Math.max(-150, Math.min(150, event.deltaY * unit));
+  // Trackpad pinches arrive as control-modified wheel events in Chromium and Firefox.
+  changeZoom(zoom * Math.exp(-delta / (event.ctrlKey ? 95 : 320)), viewportPoint(event));
+}, { passive: false });
+
+viewport.addEventListener('keydown', event => {
+  if (event.target !== viewport || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === '=' || event.key === '+') changeZoom(zoom * 1.25);
+  else if (event.key === '-') changeZoom(zoom / 1.25);
+  else if (event.key === '0') fitViewport();
+  else {
+    const direction = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[event.key];
+    if (!direction || !canPan()) return;
+    const distance = event.shiftKey ? 72 : 24;
+    pan.x += direction[0] * distance;
+    pan.y += direction[1] * distance;
+    updateViewport();
+  }
+  event.preventDefault();
+});
+
+function stopPan() {
+  panStart = null;
+  viewport.classList.remove('is-panning');
+}
+
+function getPinchFrame() {
+  const [first, second] = touchPoints.values();
+  if (!second) return null;
+  const distance = Math.hypot(first.x - second.x, first.y - second.y);
+  return { distance: Math.max(1, distance), center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 } };
+}
+
+// Observe touches in capture phase so a pinch can also begin over the selection or split controls.
 viewport.addEventListener('pointerdown', event => {
-  if (zoom <= 1 || event.button !== 0 || event.target === $('compare-slider')) return;
-  panStart = { x: event.clientX - pan.x, y: event.clientY - pan.y };
+  if (!source || event.pointerType !== 'touch') return;
+  touchPoints.set(event.pointerId, viewportPoint(event));
+  if (touchPoints.size < 2 && !pinching) return;
+  pinching = true;
+  pinchFrame = getPinchFrame();
+  stopPan();
+  for (const pointerId of touchPoints.keys()) viewport.setPointerCapture(pointerId);
+  event.stopPropagation();
+}, true);
+viewport.addEventListener('pointermove', event => {
+  if (!touchPoints.has(event.pointerId)) return;
+  touchPoints.set(event.pointerId, viewportPoint(event));
+  if (!pinching) return;
+  const next = getPinchFrame();
+  if (pinchFrame && next) changeZoom(zoom * next.distance / pinchFrame.distance, pinchFrame.center, next.center);
+  pinchFrame = next;
+  event.stopPropagation();
+}, true);
+function endTouch(event) {
+  if (!touchPoints.delete(event.pointerId) || !pinching) return;
+  pinchFrame = getPinchFrame();
+  pinching = touchPoints.size > 0;
+  event.stopPropagation();
+}
+viewport.addEventListener('pointerup', endTouch, true);
+viewport.addEventListener('pointercancel', endTouch, true);
+// Preserve one-finger page scrolling at fit while claiming two-finger gestures for the drawing.
+for (const type of ['touchstart', 'touchmove']) {
+  viewport.addEventListener(type, event => {
+    if (pinching && event.cancelable) event.preventDefault();
+  }, { passive: false });
+}
+
+viewport.addEventListener('pointerdown', event => {
+  const middleButton = event.button === 1;
+  if (!source || !canPan() || (!middleButton && (event.button !== 0 || event.target === $('compare-slider')))) return;
+  if (middleButton) event.preventDefault();
+  panStart = { id: event.pointerId, x: event.clientX - pan.x, y: event.clientY - pan.y };
   viewport.setPointerCapture(event.pointerId);
   viewport.classList.add('is-panning');
 });
 viewport.addEventListener('pointermove', event => {
-  if (!panStart) return;
+  if (panStart?.id !== event.pointerId) return;
   pan = { x: event.clientX - panStart.x, y: event.clientY - panStart.y };
   updateViewport();
 });
-viewport.addEventListener('lostpointercapture', () => {
-  panStart = null;
-  viewport.classList.remove('is-panning');
+viewport.addEventListener('lostpointercapture', event => {
+  if (panStart?.id === event.pointerId) stopPan();
 });
 new ResizeObserver(updateViewport).observe(viewport);
 
@@ -636,14 +751,14 @@ $('experimental').addEventListener('click', () => {
   selection.close();
   experimental = !experimental;
   editingGuides = false;
-  changeZoom(1);
+  fitViewport();
   refreshWorkspace();
 });
 for (const button of projectionButtons) button.addEventListener('click', () => {
   activeProjection = button.dataset.projection;
   const wasEditing = editingGuides;
   editingGuides = false;
-  changeZoom(1);
+  fitViewport();
   if (wasEditing) refreshWorkspace();
   else {
     if (!tracePending) markReady();
@@ -654,7 +769,7 @@ $('source-view').addEventListener('change', () => {
   guidePoints = null;
   proportions = {};
   activeProjection = $('source-view').value === 'top' ? 'plan' : 'front';
-  changeZoom(1);
+  fitViewport();
   refreshWorkspace();
 });
 for (const [name, input] of Object.entries(ratioFields)) input.addEventListener('change', () => {
@@ -665,7 +780,7 @@ for (const [name, input] of Object.entries(ratioFields)) input.addEventListener(
 });
 $('edit-guides').addEventListener('click', () => {
   editingGuides = !editingGuides;
-  changeZoom(1);
+  fitViewport();
   refreshWorkspace();
 });
 $('fit-guides').addEventListener('click', () => {
@@ -678,7 +793,7 @@ const selection = createSelectionGuide({
   onActivityChange: syncActivity,
   onModeChange(editing) {
     if (editing) editingGuides = false;
-    changeZoom(1);
+    fitViewport();
     if (!tracePending) markReady();
     renderWorkspace();
   },

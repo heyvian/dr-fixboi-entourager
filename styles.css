@@ -48,6 +48,7 @@ h1{font-size:clamp(1.95rem,3.6vw,2.65rem);font-weight:725;line-height:1.06;lette
 .viewport{--paper-offset:21px;--grid:20px;position:relative;flex:1;min-height:500px;overflow:hidden;isolation:isolate;background-color:#f0f2f9;background-image:linear-gradient(to right,#dce2ef80 1px,transparent 1px),linear-gradient(to bottom,#dce2ef80 1px,transparent 1px);background-size:var(--grid) var(--grid);background-position:var(--paper-offset) var(--paper-offset);touch-action:pan-y}
 .viewport.is-pannable{cursor:grab;touch-action:none}
 .viewport.is-panning{cursor:grabbing;user-select:none}
+.viewport:focus-visible{outline:2px solid #72aeff;outline-offset:-2px}
 .ruler{position:absolute;z-index:2;pointer-events:none;background-color:#eef0f7}
 .ruler-top{inset:0 0 auto 0;height:var(--paper-offset);border-bottom:1px solid #d6dceb;background-image:repeating-linear-gradient(90deg,#a6b1c9 0 1px,transparent 1px var(--grid)),repeating-linear-gradient(90deg,#b9c4d8 0 1px,transparent 1px 5px);background-position:var(--paper-offset) bottom;background-size:auto 8px,auto 4px;background-repeat:repeat-x}
 .ruler-side{inset:0 auto 0 0;width:var(--paper-offset);border-right:1px solid #d6dceb;background-image:repeating-linear-gradient(#a6b1c9 0 1px,transparent 1px var(--grid)),repeating-linear-gradient(#b9c4d8 0 1px,transparent 1px 5px);background-position:right var(--paper-offset);background-size:8px auto,4px auto;background-repeat:repeat-y}

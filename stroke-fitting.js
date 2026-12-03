@@ -222,8 +222,8 @@ function fitCubic(points, tolerance) {
   return best;
 }
 
-function fitSegments(points, tolerance, segments, depth = 0) {
-  const line = fittingLine(points, tolerance);
+function fitSegments(points, tolerance, lineTolerance, segments, depth = 0) {
+  const line = fittingLine(points, lineTolerance);
   if (line) { segments.push(line); return; }
   const arc = fittingArc(points, tolerance);
   if (arc) { segments.push(arc); return; }
@@ -236,11 +236,11 @@ function fitSegments(points, tolerance, segments, depth = 0) {
   }
   const middle = Math.floor(points.length / 2);
   const split = corner > 0 ? corner : Math.min(points.length - 2, Math.max(1, curve?.split ?? middle));
-  fitSegments(points.slice(0, split + 1), tolerance, segments, depth + 1);
-  fitSegments(points.slice(split), tolerance, segments, depth + 1);
+  fitSegments(points.slice(0, split + 1), tolerance, lineTolerance, segments, depth + 1);
+  fitSegments(points.slice(split), tolerance, lineTolerance, segments, depth + 1);
 }
 
-function fitPath(path, tolerance) {
+function fitPath(path, tolerance, lineTolerance) {
   const points = [];
   for (let i = 0; i < path.length; i += 2) {
     const point = [path[i], path[i + 1]];
@@ -252,20 +252,22 @@ function fitPath(path, tolerance) {
   const circle = closed && fittingArc(points, tolerance, true);
   if (circle) return { start: circle.end, segments: [circle], closed };
   const segments = [];
-  fitSegments(points, tolerance, segments);
+  fitSegments(points, tolerance, lineTolerance, segments);
   if (segments.length > 1 && segments.every(segment => segment.kind === 'line') && segments.length === points.length - 1) return path;
   return { start, segments, closed };
 }
 
-export function fitDrawing(drawing, settings, validate, structural = []) {
+export function fitDrawing(drawing, settings, validate, structural = [], straightening = null) {
   const tolerance = 1.95 - settings.fidelity * 0.011 + (settings.smoothing ?? 0) * 0.008;
+  const lineTolerance = straightening === null ? tolerance
+    : Math.min(tolerance * (0.63 + 0.57 * straightening), 0.6 + 2.1 * straightening);
   const fitted = stitch(drawing.lines).map(path => {
-    const fitted = fitPath(path, tolerance);
+    const fitted = fitPath(path, tolerance, lineTolerance);
     return !validate || validate(flattenStroke(fitted)) ? fitted : path;
   });
   const lines = [...structural.map(({ path }) => ({
     start: path.slice(0, 2), segments: [lineTo(path.slice(2))], closed: false,
   })), ...fitted];
-  const outlines = drawing.outlines.map(path => fitPath(path, tolerance));
+  const outlines = drawing.outlines.map(path => fitPath(path, tolerance, lineTolerance));
   return { ...drawing, lines, outlines, bounds: drawingBounds([lines, drawing.hatches, outlines]) };
 }

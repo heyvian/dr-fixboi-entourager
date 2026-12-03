@@ -4,6 +4,7 @@ Traceform Entourager turns drawings and photos into editable linework in your br
 
 - **Basic** traces dark strokes in drawings and visible edges in photos. **Advanced** traces at higher resolution, detects long straight edges across photo fragments, and fits straight lines, arcs, circles, and Bézier curves where the source supports them. SVG keeps the fitted paths, and DXF and DWG export native lines, arcs, circles, and splines. Higher fidelity follows the source more closely. Photo-edge detection in Advanced uses [JSFeat](https://github.com/inspirit/jsfeat).
 - **Trace mode** includes ink centerlines, photo edges, structural lines, tonal contours, and hybrids that blend tones with ink or photo detail. Use **Hybrid blend** to change the balance.
+- **Straightening** controls how readily Advanced photo tracing fits long straight edges. It starts at 25%. Use 0% to follow photo contours, or raise it to connect straight edges across larger gaps.
 - Adjust fidelity, threshold, line weight, smoothing, short-stroke removal, and hatch pattern. Smoothing keeps sharp corners and connected endpoints. Hatches trace broad shaded regions as editable paths on their own layer.
 - **Scale guide** fits the bounds of the generated geometry. Select units and enter one known overall width or height. The other dimension follows proportionally. SVG exports carry physical width and height, and DXF and DWG carry model-space coordinates and insertion units. The guide stays in the preview. Files exported before calibration use pixel coordinates in SVG and unitless CAD coordinates.
 

@@ -6,7 +6,7 @@ import { randomSampleDrawing } from './sample-drawing.js?v=cyclists';
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');
 const sheet = $('sheet');
-const defaults = { mode: 'auto', fidelity: 72, threshold: 64, weight: 1.2, hatch: 'diagonal', spacing: 8, blend: 50, smoothing: 0, cleanup: 0 };
+const defaults = { mode: 'auto', fidelity: 72, threshold: 64, weight: 1.2, hatch: 'diagonal', spacing: 8, blend: 50, straightening: 25, smoothing: 0, cleanup: 0 };
 const settings = Object.fromEntries(Object.keys(defaults).map(key => [key, $(key)]));
 const scaleFields = { width: $('scale-width'), height: $('scale-height') };
 const viewButtons = [...document.querySelectorAll('[data-view]')];
@@ -63,6 +63,8 @@ function syncSettings() {
   }
   $('hybrid-blend').hidden = !values.mode.startsWith('hybrid-');
   $('blend-detail-label').textContent = values.mode === 'hybrid-ink' ? 'Ink strokes' : 'Photo edges';
+  const photoMode = ['auto', 'photo', 'structure'].includes(values.mode) || (values.mode === 'hybrid-photo' && values.blend > 0);
+  $('straightening-field').hidden = quality !== 'advanced' || !photoMode || selection.outlineMode === 'silhouette';
   settings.spacing.disabled = values.hatch === 'none';
   $('hatch-spacing').classList.toggle('is-disabled', settings.spacing.disabled);
   return values;
@@ -130,7 +132,7 @@ function showExport(show) {
 
 function startTraceWorker() {
   worker?.terminate();
-  worker = new Worker('trace-worker.js?v=photo-structure');
+  worker = new Worker('trace-worker.js?v=straightening');
   worker.onmessage = ({ data }) => {
     if (data.kind === 'projection') {
       if (data.id !== projectionRequest) return;

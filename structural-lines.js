@@ -158,6 +158,33 @@ function refinedLine(line, points) {
   return { nx, ny, dx: -ny, dy: nx, rho: rho / length, angle: Math.round(Math.atan2(ny, nx) * angleCount / Math.PI + angleCount) % angleCount };
 }
 
+function followsStraightEdge(line, points, maxDrift) {
+  // A shallow curve can cast a strong line vote. Check how the center of
+  // its evidence shifts along the span, averaging away the pixel staircase.
+  const first = points[0].t;
+  const window = Math.max(8, Math.ceil((points.at(-1).t - first + 1) / 6));
+  let block = 0, count = 0, sum = 0, min = Infinity, max = -Infinity;
+  function measure() {
+    if (count < window * 0.42) return;
+    const mean = sum / count;
+    min = Math.min(min, mean);
+    max = Math.max(max, mean);
+  }
+  for (const point of points) {
+    const current = Math.floor((point.t - first) / window);
+    if (current !== block) {
+      measure();
+      block = current;
+      count = 0;
+      sum = 0;
+    }
+    sum += point.x * line.nx + point.y * line.ny - line.rho;
+    count++;
+  }
+  measure();
+  return max - min <= maxDrift;
+}
+
 function segmentInfo(path) {
   const length = Math.hypot(path[2] - path[0], path[3] - path[1]);
   const dx = (path[2] - path[0]) / length, dy = (path[3] - path[1]) / length;
@@ -182,10 +209,14 @@ function sameEdge(line, other) {
   return [start, end].every(t => distanceFromSegment(ox + t * other.dx, oy + t * other.dy, line, 5) < 4);
 }
 
-export function findStructuralLines(image, gray, width, height, settings, scope) {
+export function findStructuralLines(image, gray, width, height, settings, scope, straightening) {
   const size = Math.max(width, height);
-  const minimumLength = Math.max(24, size * (settings.mode === 'structure' ? 0.036 : 0.060));
-  const maxGap = Math.max(9, Math.min(34, Math.round(size * 0.023)));
+  const minimumLength = Math.max(24, size * (settings.mode === 'structure'
+    ? 0.054 - 0.018 * straightening : 0.092 - 0.032 * straightening));
+  const gapFraction = 0.003 + 0.020 * straightening ** 1.25;
+  const maxGap = Math.max(3, Math.min(34, Math.round(size * gapFraction)));
+  const coverage = 0.90 - 0.26 * straightening;
+  const drift = 0.7 + 1.9 * straightening;
   const field = edgeField(image, gray, width, height, settings.threshold, scope);
   const peaks = voteForLines(field, width, height, minimumLength);
   const candidates = [];
@@ -200,13 +231,14 @@ export function findStructuralLines(image, gray, width, height, settings, scope)
     const guess = { nx, ny, dx: -ny, dy: nx, rho, angle };
     for (const run of supportRuns(guess, field, width, height, scope, 5, minimumLength, maxGap, 0.48)) {
       const line = refinedLine(guess, run);
-      for (const points of supportRuns(line, field, width, height, scope, 2, minimumLength, maxGap, 0.64)) {
+      for (const points of supportRuns(line, field, width, height, scope, 2, minimumLength, maxGap, coverage)) {
         const first = points[0].t, last = points.at(-1).t;
         const middle = linePoint(line, (first + last) / 2);
         const near = run[Math.floor(run.length / 2)];
         if (Math.hypot(middle[0] - near.x, middle[1] - near.y) > Math.max(14, (last - first) * 0.4)) continue;
         const strength = points.reduce((sum, point) => sum + point.strength, 0) / points.length;
         const refined = refinedLine(line, points);
+        if (!followsStraightEdge(refined, points, drift)) continue;
         const endpoint = point => linePoint(refined, point.x * refined.dx + point.y * refined.dy);
         candidates.push({ ...segmentInfo([...endpoint(points[0]), ...endpoint(points.at(-1))]),
           score: points.length * Math.min(1, strength / 110) });
@@ -223,16 +255,18 @@ export function findStructuralLines(image, gray, width, height, settings, scope)
   return accepted;
 }
 
-export function removeCoveredStrokes(paths, lines) {
+export function removeCoveredStrokes(paths, lines, straightening) {
   if (!lines.length) return paths;
   const remaining = [];
+  const distance = 1.2 + 1.5 * straightening;
+  const alignment = 0.94 - 0.22 * straightening;
   for (const path of paths) {
     let section = path.slice(0, 2);
     for (let i = 2; i < path.length; i += 2) {
       const x = path[i - 2], y = path[i - 1], endX = path[i], endY = path[i + 1];
       const dx = endX - x, dy = endY - y, length = Math.hypot(dx, dy);
-      if (lines.some(line => Math.abs(dx * line.dx + dy * line.dy) >= length * 0.60
-          && distanceFromSegment(x, y, line, 3) <= 2.7 && distanceFromSegment(endX, endY, line, 3) <= 2.7)) {
+      if (lines.some(line => Math.abs(dx * line.dx + dy * line.dy) >= length * alignment
+          && distanceFromSegment(x, y, line, 3) <= distance && distanceFromSegment(endX, endY, line, 3) <= distance)) {
         if (section.length >= 4) remaining.push(section);
         section = [endX, endY];
       } else {

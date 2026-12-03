@@ -20,8 +20,8 @@ self.onmessage = async ({ data }) => {
     latestTraceId = data.id;
     const image = source;
     const [fitter, structure] = data.settings.quality === 'advanced' ? await Promise.all([
-      import('./stroke-fitting.js?v=photo-structure'),
-      import('./structural-lines.js?v=photo-structure'),
+      import('./stroke-fitting.js?v=straightening'),
+      import('./structural-lines.js?v=straightening'),
     ]) : [];
     if (latestTraceId !== data.id) return;
     latestTrace = trace(image, data.settings, data.selection, fitter?.fitDrawing, structure);
@@ -539,12 +539,13 @@ function trace(image, settings, selection, fit, structure) {
   const hasOutline = selection?.subject && settings.outlineMode !== 'detail';
   let outlines = hasOutline ? subjectOutlines(selection, w, h, settings, silhouette) : [];
   const structuralPhoto = mode === 'photo' || mode === 'structure' || (mode === 'hybrid-photo' && settings.blend > 0);
-  const radius = Math.max(5, Math.min(12, Math.round(Math.max(w, h) * 0.011)));
+  const straightening = structure && structuralPhoto && !silhouette ? (settings.straightening ?? 25) / 100 : null;
   let structural = [];
-  if (structure && structuralPhoto && !silhouette) {
+  if (straightening > 0) {
+    const radius = Math.ceil(Math.max(5, Math.min(12, Math.max(w, h) * 0.011)) * (0.2 + 0.8 * straightening));
     const removed = selection?.removed ? selectionPixels(selection, w, h, selection.removed) : null;
     const scope = hasOutline ? structuralScope(visible, removed, w, h, radius) : visible;
-    structural = structure.findStructuralLines(image, gray, w, h, { ...settings, mode }, scope);
+    structural = structure.findStructuralLines(image, gray, w, h, { ...settings, mode }, scope, straightening);
     if (hasOutline) {
       outlines = outlines.map(path => {
         const straightened = structure.straightenOutline(path, structural, radius);
@@ -555,18 +556,20 @@ function trace(image, settings, selection, fit, structure) {
   }
   if (hasOutline && (settings.outlineMode === 'outline' || silhouette)) {
     const result = { width: w, height: h, lines: [], hatches: [], outlines, silhouette, mode, bounds: boundsOf([outlines]) };
-    return fit ? fit(result, settings) : result;
+    return fit ? fit(result, settings, null, [], straightening) : result;
   }
   const allowed = visible && insetMask(visible, w, h);
-  const strokes = mode === 'structure' && structure ? [] : traceDetail(gray, w, h, mode, settings, allowed, Boolean(fit));
-  const lines = structural.length ? structure.removeCoveredStrokes(strokes, structural) : strokes;
+  const detailMode = mode === 'structure' && straightening === 0 ? 'photo' : mode;
+  const strokes = mode === 'structure' && straightening > 0 ? []
+    : traceDetail(gray, w, h, detailMode, settings, allowed, Boolean(fit), straightening !== 0);
+  const lines = structural.length ? structure.removeCoveredStrokes(strokes, structural, straightening) : strokes;
   const hatches = makeHatches(gray, w, h, settings, allowed);
   const result = { width: w, height: h, lines, hatches, outlines, mode };
-  return fit ? fit(result, settings, allowed && (path => withinSelection(path, allowed, w, h)), structural)
+  return fit ? fit(result, settings, allowed && (path => withinSelection(path, allowed, w, h)), structural, straightening)
     : { ...result, bounds: boundsOf([lines, hatches, outlines]) };
 }
 
-function traceDetail(gray, w, h, mode, settings, allowed, advanced) {
+function traceDetail(gray, w, h, mode, settings, allowed, advanced, bridge) {
   const mask = traceMask(gray, w, h, mode, settings);
   if (allowed) {
     for (let y = 0; y < h; y++) {
@@ -576,7 +579,7 @@ function traceDetail(gray, w, h, mode, settings, allowed, advanced) {
   thin(mask, w, h);
   const strokes = followStrokes(mask, w, h, settings, allowed);
   const lines = mode === 'structure' ? straightRuns(strokes, w, h, settings.fidelity, allowed) : strokes;
-  if (settings.quality === 'advanced' || mode === 'structure') {
+  if (bridge && (settings.quality === 'advanced' || mode === 'structure')) {
     const end = lines.length;
     connectAlignedStrokes(lines, settings.fidelity, advanced);
     if (allowed) {

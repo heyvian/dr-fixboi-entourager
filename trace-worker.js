@@ -3,6 +3,7 @@ const DIR_Y = [0, 1, 1, 1, 0, -1, -1, -1];
 const bitCounts = Uint8Array.from({ length: 256 }, (_, n) => n.toString(2).replaceAll('0', '').length);
 let source;
 let latestTrace;
+let latestTraceId;
 
 self.onmessage = async ({ data }) => {
   if (data.image) {
@@ -12,19 +13,24 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.kind === 'projection') {
       const drawing = latestTrace;
-      const { buildOrthographicViews } = await import('./orthographic.js?v=isolation');
+      const { buildOrthographicViews } = await import('./orthographic.js?v=geometry-fit');
       self.postMessage({ kind: data.kind, id: data.id, result: buildOrthographicViews(drawing, data.options) });
       return;
     }
-    latestTrace = trace(source, data.settings, data.selection);
+    latestTraceId = data.id;
+    const image = source;
+    const fit = data.settings.quality === 'advanced' ? (await import('./stroke-fitting.js?v=geometry-fit')).fitDrawing : null;
+    if (latestTraceId !== data.id) return;
+    latestTrace = trace(image, data.settings, data.selection, fit);
     self.postMessage({ id: data.id, result: latestTrace });
   } catch (error) {
     self.postMessage({ kind: data.kind, id: data.id, error: error.message });
   }
 };
 
-function grayscale({ width, height, rgba }, fidelity) {
-  const scale = Math.min(1, (660 + 9 * fidelity) / Math.max(width, height));
+function grayscale({ width, height, rgba }, fidelity, advanced) {
+  const limit = advanced ? 900 + 13 * fidelity : 660 + 9 * fidelity;
+  const scale = Math.min(1, limit / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
   const gray = new Uint8Array(w * h);
@@ -186,7 +192,7 @@ function simplify(points, tolerance) {
   return simplified;
 }
 
-function followStrokes(mask, w, h, { fidelity, smoothing = 0, cleanup = 0 }, allowed) {
+function followStrokes(mask, w, h, { fidelity, smoothing = 0, cleanup = 0, quality }, allowed) {
   const stride = w + 2;
   const offsets = DIR_X.map((x, i) => x + DIR_Y[i] * stride);
   const edges = new Uint8Array(mask.length);
@@ -199,7 +205,7 @@ function followStrokes(mask, w, h, { fidelity, smoothing = 0, cleanup = 0 }, all
     }
   }
   const visited = new Uint8Array(mask.length);
-  const tolerance = 2.6 - fidelity * 0.022;
+  const tolerance = quality === 'advanced' ? 0.75 - fidelity * 0.0025 : 2.6 - fidelity * 0.022;
   const minLength = 9.5 - fidelity * 0.078 + cleanup / 100 * Math.max(w, h) * 0.027;
   const paths = [];
   function follow(start, direction) {
@@ -323,7 +329,7 @@ function withinSelection(path, allowed, w, h) {
   return true;
 }
 
-function subjectOutlines({ subject, removed, width, height }, w, h, { fidelity, smoothing = 0, cleanup = 0 }) {
+function subjectOutlines({ subject, removed, width, height }, w, h, { fidelity, smoothing = 0, cleanup = 0, quality }) {
   // Clockwise pixel edges preserve the silhouette and keep real holes, such as gaps between limbs.
   const stride = width + 1;
   const edges = new Uint8Array(stride * (height + 1));
@@ -370,7 +376,8 @@ function subjectOutlines({ subject, removed, width, height }, w, h, { fidelity, 
         if (points.length >= 4) {
           const scaled = points.map((value, i) => value * (i % 2 ? h / height : w / width));
           const smoothed = smoothing ? smoothStroke(scaled, smoothing) : scaled;
-          outlines.push(simplify(smoothed, 1.65 - 0.011 * fidelity));
+          const tolerance = quality === 'advanced' ? 0.8 - 0.0025 * fidelity : 1.65 - 0.011 * fidelity;
+          outlines.push(simplify(smoothed, tolerance));
         }
         points = [];
       };
@@ -494,12 +501,13 @@ function traceMask(gray, w, h, mode, { threshold, fidelity, quality, blend = 50 
   return combined;
 }
 
-function trace(image, settings, selection) {
-  const { gray, w, h } = grayscale(image, settings.fidelity);
+function trace(image, settings, selection, fit) {
+  const { gray, w, h } = grayscale(image, settings.fidelity, Boolean(fit));
   const mode = settings.mode === 'auto' ? detectMode(gray) : settings.mode;
   const outlines = selection?.subject && settings.outlineMode !== 'detail' ? subjectOutlines(selection, w, h, settings) : [];
   if (settings.outlineMode === 'outline' && selection?.subject) {
-    return { width: w, height: h, lines: [], hatches: [], outlines, mode, bounds: boundsOf([outlines]) };
+    const result = { width: w, height: h, lines: [], hatches: [], outlines, mode, bounds: boundsOf([outlines]) };
+    return fit ? fit(result, settings) : result;
   }
   const mask = traceMask(gray, w, h, mode, settings);
   const allowed = selection ? selectionPixels(selection, w, h) : null;
@@ -513,7 +521,7 @@ function trace(image, settings, selection) {
   const lines = mode === 'structure' ? straightRuns(strokes, w, h, settings.fidelity, allowed) : strokes;
   if (settings.quality === 'advanced' || mode === 'structure') {
     const end = lines.length;
-    connectAlignedStrokes(lines, settings.fidelity);
+    connectAlignedStrokes(lines, settings.fidelity, Boolean(fit));
     if (allowed) {
       for (const path of lines.splice(end)) {
         if (withinSelection(path, allowed, w, h)) lines.push(path);
@@ -521,7 +529,8 @@ function trace(image, settings, selection) {
     }
   }
   const hatches = makeHatches(gray, w, h, settings, allowed);
-  return { width: w, height: h, lines, hatches, outlines, mode, bounds: boundsOf([lines, hatches, outlines]) };
+  const result = { width: w, height: h, lines, hatches, outlines, mode, bounds: boundsOf([lines, hatches, outlines]) };
+  return fit ? fit(result, settings, allowed && (path => withinSelection(path, allowed, w, h))) : result;
 }
 
 function guidedPhotoMask(gray, w, h, threshold) {
@@ -544,7 +553,7 @@ function guidedPhotoMask(gray, w, h, threshold) {
   return mask;
 }
 
-function connectAlignedStrokes(paths, fidelity) {
+function connectAlignedStrokes(paths, fidelity, advanced) {
   const radius = 6 - 0.02 * fidelity;
   const endpoints = [];
   const counts = new Map();
@@ -554,7 +563,10 @@ function connectAlignedStrokes(paths, fidelity) {
       const x = path[end], y = path[end + 1];
       const key = `${x},${y}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
-      const inner = end === 0 ? 2 : end - 2;
+      const step = end === 0 ? 2 : -2;
+      let inner = end + step;
+      while (advanced && inner + step >= 0 && inner + step < path.length
+          && Math.hypot(x - path[inner], y - path[inner + 1]) < 7) inner += step;
       const dx = x - path[inner], dy = y - path[inner + 1];
       const length = Math.hypot(dx, dy);
       if (length >= 7) endpoints.push({ id, key, x, y, dx: dx / length, dy: dy / length });

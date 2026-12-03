@@ -8,7 +8,7 @@
   <title>Dr. Fixboi’s Traceform Entourager</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css?v=canvas-zoom">
-  <script type="module" src="app.js?v=canvas-zoom"></script>
+  <script type="module" src="app.js?v=geometry-fit"></script>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -185,7 +185,7 @@
               <button type="button" data-quality="basic" aria-pressed="true">Basic</button>
               <button type="button" data-quality="advanced" aria-pressed="false">Advanced</button>
             </div>
-            <p id="advanced-help" class="control-help" hidden>Detects edges and connects small gaps in straight lines.</p>
+            <p id="advanced-help" class="control-help" hidden>Fits editable straight lines, arcs, and smooth curves. Higher fidelity follows the source more closely.</p>
             <div class="isolation-entry" id="isolation-entry" hidden>
               <button class="button button-secondary" id="isolation-open" type="button" disabled><svg><use href="#i-selection"/></svg> Guide the drawing</button>
               <div class="applied-selection" id="isolation-applied" hidden><span><svg><use href="#i-check"/></svg>Selection applied</span><button type="button" class="reset-button" id="isolation-remove">Remove selection</button></div>

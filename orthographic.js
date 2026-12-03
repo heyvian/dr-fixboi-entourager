@@ -1,3 +1,5 @@
+import { flattenStroke } from './stroke-geometry.js?v=geometry-fit';
+
 export const viewNames = { plan: 'Plan', front: 'Front elevation', right: 'Right elevation', rear: 'Rear elevation', left: 'Left elevation' };
 
 const faceIndices = {
@@ -36,7 +38,8 @@ export function fitGuides(trace, sourceView) {
   // Long sloping edges vote for the two receding directions. Short texture strokes carry little weight.
   const slopes = [new Float64Array(16), new Float64Array(16)];
   let lowPoints = 0, lowSum = 0;
-  for (const path of [...trace.lines, ...(trace.outlines ?? [])]) {
+  for (const stroke of [...trace.lines, ...(trace.outlines ?? [])]) {
+    const path = flattenStroke(stroke);
     for (let i = 0; i < path.length; i += 2) {
       if (path[i + 1] >= maxY - height * 0.025) { lowSum += path[i]; lowPoints++; }
       if (i === 0) continue;
@@ -112,7 +115,8 @@ function projectFace(trace, quad, width, height) {
   }
   function pathsInFace(paths) {
     const projected = [];
-    for (const path of paths) {
+    for (const stroke of paths) {
+      const path = flattenStroke(stroke);
       let part = null;
       for (let i = 2; i < path.length; i += 2) {
         const start = [path[i - 2] / trace.width, path[i - 1] / trace.height];

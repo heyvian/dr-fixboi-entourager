@@ -1,3 +1,5 @@
+import { arcPoint, turn } from './stroke-geometry.js?v=geometry-fit';
+
 export const units = {
   mm: { millimeters: 1, cad: 4, svg: 'mm', svgFactor: 1 },
   cm: { millimeters: 10, cad: 5, svg: 'cm', svgFactor: 1 },
@@ -24,6 +26,30 @@ function pointsToPath(path) {
   return closed ? `${data}Z` : data;
 }
 
+function strokeToPath(stroke) {
+  if (Array.isArray(stroke)) return pointsToPath(stroke);
+  const xy = point => point.map(value => Number(value.toFixed(4))).join(' ');
+  let data = `M${xy(stroke.start)}`;
+  for (const segment of stroke.segments) {
+    if (segment.kind === 'line') {
+      data += `L${xy(segment.end)}`;
+    } else if (segment.kind === 'curve') {
+      data += `C${xy(segment.first)} ${xy(segment.second)} ${xy(segment.end)}`;
+    } else {
+      const radius = Number(segment.radius.toFixed(4));
+      const arc = `A${radius} ${radius} 0`;
+      const clockwise = Number(segment.sweep > 0);
+      if (Math.abs(segment.sweep) >= turn) {
+        data += `${arc} 0 ${clockwise} ${xy(arcPoint(segment, segment.angle + segment.sweep / 2))}`;
+        data += `${arc} 0 ${clockwise} ${xy(segment.end)}`;
+      } else {
+        data += `${arc} ${Number(Math.abs(segment.sweep) > Math.PI)} ${clockwise} ${xy(segment.end)}`;
+      }
+    }
+  }
+  return stroke.closed ? `${data}Z` : data;
+}
+
 export function svgGeometry(result, { preview = false, calibration = null, unit = 'mm', weight = 1.2 } = {}) {
   if (!result.bounds && !preview) return '';
   const { width, height } = spans(result.bounds);
@@ -35,9 +61,9 @@ export function svgGeometry(result, { preview = false, calibration = null, unit 
   const svgUnit = calibration ? units[unit].svg : 'px';
   const absolute = calibration ? drawingScale(result.bounds, calibration) * units[unit].svgFactor : 1;
   const size = preview ? '' : ` width="${boxWidth * absolute}${svgUnit}" height="${boxHeight * absolute}${svgUnit}"`;
-  const linework = result.lines.map(path => `<path d="${pointsToPath(path)}"/>`).join('');
+  const linework = result.lines.map(path => `<path d="${strokeToPath(path)}"/>`).join('');
   const hatch = result.hatches.map(path => `<path d="${pointsToPath(path)}"/>`).join('');
-  const outline = result.outlines?.length ? `<g id="Outline" stroke="#161616" stroke-width="${weight * 1.45}">${result.outlines.map(path => `<path d="${pointsToPath(path)}"/>`).join('')}</g>` : '';
+  const outline = result.outlines?.length ? `<g id="Outline" stroke="#161616" stroke-width="${weight * 1.45}">${result.outlines.map(path => `<path d="${strokeToPath(path)}"/>`).join('')}</g>` : '';
   const hatchWeight = Math.max(weight * 0.55, 0.3);
   return `<svg xmlns="http://www.w3.org/2000/svg"${size} viewBox="${minX} ${minY} ${boxWidth} ${boxHeight}" overflow="visible" fill="none" stroke-linecap="round" stroke-linejoin="round"><g id="Hatch" stroke="#525252" stroke-width="${hatchWeight}">${hatch}</g><g id="Linework" stroke="#161616" stroke-width="${weight}">${linework}</g>${outline}</svg>`;
 }

@@ -1,4 +1,5 @@
 import * as ort from './vendor/isolation/ort.wasm.min.mjs';
+import { refineSelection } from './selection-detail.js?v=geometry-fit';
 
 const assets = new URL('./vendor/isolation/', import.meta.url);
 const textModelUrl = 'https://huggingface.co/Xenova/clipseg-rd64-refined/resolve/924dc94f85f58739f353f94258b33bc47eae4862/onnx/model_quantized.onnx';
@@ -17,6 +18,7 @@ let image;
 let imageKey;
 let embeddings;
 let textPixels;
+let sourcePixels;
 let textMasks = new Map();
 let boxMasks = new Map();
 let latestJob;
@@ -32,6 +34,7 @@ self.onmessage = ({ data }) => {
       imageKey = data.imageKey;
       embeddings = null;
       textPixels = null;
+      sourcePixels = null;
       textMasks = new Map();
       boxMasks = new Map();
     });
@@ -53,7 +56,7 @@ self.onmessage = ({ data }) => {
   });
 };
 
-function getPixels(size, width = size, height = size, crop) {
+function readImagePixels(width, height, crop) {
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.fillStyle = '#fff';
@@ -64,7 +67,11 @@ function getPixels(size, width = size, height = size, crop) {
   } else {
     context.drawImage(image, 0, 0, width, height);
   }
-  const { data } = context.getImageData(0, 0, width, height);
+  return context.getImageData(0, 0, width, height).data;
+}
+
+function getPixels(size, width = size, height = size, crop) {
+  const data = readImagePixels(width, height, crop);
   const plane = size * size;
   const pixels = new Float32Array(plane * 3);
   for (let y = 0; y < height; y++) {
@@ -183,7 +190,7 @@ async function textMask(phrase, output, report) {
       const coarse = peak > -0.65 ? maskPixels(logits.data, 352, output, { cutoff: Math.min(0, peak - 0.8) })
         : new Uint8Array(output.width * output.height);
       const mask = await refineTextMask(coarse, output, report);
-      if (textMasks.size >= 12) textMasks.delete(textMasks.keys().next().value);
+      if (textMasks.size >= Math.min(12, Math.floor(18_000_000 / mask.length))) textMasks.delete(textMasks.keys().next().value);
       textMasks.set(phrase, mask);
       return mask;
     } finally {
@@ -197,30 +204,47 @@ async function textMask(phrase, output, report) {
 
 function bestClickMask(values, iou, points, width, height, output) {
   const size = 256;
-  let best = -Infinity;
-  let index = 0;
-  for (let i = 0; i < iou.length; i++) {
-    let score = iou[i];
+  const scores = Array.from(iou, (confidence, i) => {
+    let score = confidence;
     for (const { x, y, keep } of points) {
       if (keep === undefined) continue;
       const value = sampleMask(values, size, x * width / 4 - 0.5, y * height / 4 - 0.5, i * size ** 2);
       if ((value > 0) !== keep) score -= 2;
     }
-    if (points.every(point => point.keep)) {
-      // A click commonly matches both a part and its subject. Prefer the subject when confidence is close.
-      let area = 0;
-      for (let y = 0; y < output.height; y += 4) {
-        for (let x = 0; x < output.width; x += 4) {
-          area += Number(sampleMask(values, size, (x + 0.5) / output.width * width / 4 - 0.5,
-            (y + 0.5) / output.height * height / 4 - 0.5, i * size ** 2) > 0);
+    return score;
+  });
+  if (points.every(point => point.keep)) {
+    // SlimSAM proposes a few overlapping objects, such as a climber and their
+    // shirt. Prefer the larger subject when it contains a similarly likely part.
+    const counts = new Uint32Array(1 << scores.length);
+    const step = Math.max(1, Math.ceil(Math.max(output.width, output.height) / 192));
+    for (let y = 0; y < output.height; y += step) {
+      for (let x = 0; x < output.width; x += step) {
+        let membership = 0;
+        for (let i = 0; i < scores.length; i++) {
+          const value = sampleMask(values, size, (x + 0.5) / output.width * width / 4 - 0.5,
+            (y + 0.5) / output.height * height / 4 - 0.5, i * size ** 2);
+          if (value > 0) membership |= 1 << i;
         }
+        counts[membership]++;
       }
-      const fraction = 16 * area / (output.width * output.height);
-      score += Math.min(0.13, Math.sqrt(fraction) * 0.58) - Math.max(0, fraction - 0.6);
     }
-    if (score > best) { best = score; index = i; }
+    const area = bits => counts.reduce((sum, count, membership) => (membership & bits) === bits ? sum + count : sum, 0);
+    const total = area(0);
+    const areas = scores.map((_, i) => area(1 << i));
+    const preference = scores.map((score, i) => {
+      const fraction = areas[i] / total;
+      let bonus = 0;
+      for (const [j, part] of areas.entries()) {
+        if (!part || fraction > 0.65 || scores[j] - score > 0.12) continue;
+        const ratio = areas[i] / part;
+        if (ratio >= 1.6 && ratio <= 8 && area((1 << i) | (1 << j)) >= 0.8 * part) bonus = 0.11;
+      }
+      return bonus - Math.max(0, fraction - 0.65);
+    });
+    for (let i = 0; i < scores.length; i++) scores[i] += preference[i];
   }
-  return index;
+  return scores.indexOf(Math.max(...scores));
 }
 
 async function decodePrompts(promptGroups, output, report, selectMask, crop) {
@@ -247,9 +271,25 @@ async function decodePrompts(promptGroups, output, report, selectMask, crop) {
   }
 }
 
-function clickMask(points, output, report) {
-  return decodePrompts([points], output, report,
+async function clickMask(points, output, report) {
+  const seed = await decodePrompts([points], output, report,
     (values, iou, width, height) => bestClickMask(values, iou, points, width, height, output));
+  const { width, height } = output;
+  let left = width, right = 0, top = height, bottom = 0;
+  for (let i = 0; i < seed.length; i++) {
+    if (!seed[i]) continue;
+    const x = i % width, y = Math.floor(i / width);
+    left = Math.min(left, x); right = Math.max(right, x + 1);
+    top = Math.min(top, y); bottom = Math.max(bottom, y + 1);
+  }
+  if (right - left < 8 || bottom - top < 8 || (right - left) * (bottom - top) > width * height * 0.6) return seed;
+  const detail = await boxMask({ x: left / width, endX: right / width, y: top / height, endY: bottom / height },
+    output, report, seed).catch(() => seed);
+  const conflicts = points.some(({ x, y, keep }) => {
+    const i = Math.min(height - 1, Math.floor(y * height)) * width + Math.min(width - 1, Math.floor(x * width));
+    return Boolean(seed[i]) === keep && Boolean(detail[i]) !== keep;
+  });
+  return conflicts ? seed : detail;
 }
 
 function interiorPrompts(mask, { width, height }) {
@@ -449,7 +489,7 @@ async function masksFromBoxes(boxes, size, report, mask) {
     let region = boxMasks.get(key);
     if (!region) {
       region = await boxMask(box, size, report);
-      if (boxMasks.size >= 6) boxMasks.delete(boxMasks.keys().next().value);
+      if (boxMasks.size >= Math.min(6, Math.floor(18_000_000 / region.length))) boxMasks.delete(boxMasks.keys().next().value);
       boxMasks.set(key, region);
     }
     for (let i = 0; i < region.length; i++) combined[i] |= region[i];
@@ -458,7 +498,7 @@ async function masksFromBoxes(boxes, size, report, mask) {
 }
 
 async function isolate({ text, points }, report) {
-  const fit = Math.min(1, 1800 / Math.max(image.width, image.height));
+  const fit = Math.min(1, 3000 / Math.max(image.width, image.height));
   const width = Math.max(1, Math.round(image.width * fit));
   const height = Math.max(1, Math.round(image.height * fit));
   const size = { width, height };
@@ -474,15 +514,19 @@ async function isolate({ text, points }, report) {
     ? await clickMask(clicks.map(point => ({ ...point, keep: !point.keep })), size, report) : null;
   clickRemove = await masksFromBoxes(boxes.filter(point => !point.keep), size, report, clickRemove);
   const pixels = new Uint8Array(width * height);
-  const subject = textKeep || clickKeep ? new Uint8Array(pixels.length) : null;
-  const removed = textRemove || clickRemove ? new Uint8Array(pixels.length) : null;
+  let subject = textKeep || clickKeep ? new Uint8Array(pixels.length) : null;
+  let removed = textRemove || clickRemove ? new Uint8Array(pixels.length) : null;
+  for (let i = 0; i < pixels.length; i++) {
+    if (subject) subject[i] = (textKeep?.[i] ?? 0) | (clickKeep?.[i] ?? 0);
+    if (removed) removed[i] = (textRemove?.[i] ?? 0) | (clickRemove?.[i] ?? 0);
+  }
+  report('Matching edges to the source image…');
+  sourcePixels ??= readImagePixels(width, height);
+  subject = refineSelection(subject, sourcePixels, size);
+  removed = refineSelection(removed, sourcePixels, size);
   let selected = 0;
   for (let i = 0; i < pixels.length; i++) {
-    const keep = Number(Boolean(textKeep?.[i] || clickKeep?.[i] || !subject));
-    const remove = Number(Boolean(textRemove?.[i] || clickRemove?.[i]));
-    if (subject) subject[i] = keep;
-    if (removed) removed[i] = remove;
-    pixels[i] = keep * (1 - remove);
+    pixels[i] = (subject?.[i] ?? 1) * (1 - (removed?.[i] ?? 0));
     selected += pixels[i];
   }
   return { ...size, pixels, selected, subject, removed };

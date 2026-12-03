@@ -1,4 +1,5 @@
-import { ACadVersion, CadDocument, DwgWriter, DxfWriter, Layer, LwPolyline, XY, XYZ } from './vendor/acad-ts.js';
+import { ACadVersion, Arc, CadDocument, Circle, DwgWriter, DxfWriter, Layer, Line, LwPolyline, Spline, SplineFlags, XY, XYZ } from './vendor/acad-ts.js';
+import { turn, wrapAngle } from './stroke-geometry.js?v=geometry-fit';
 
 export function buildCad({ result, calibration, unit, format, weight }, { drawingScale, spans, units }) {
   const doc = new CadDocument();
@@ -12,11 +13,50 @@ export function buildCad({ result, calibration, unit, format, weight }, { drawin
   doc.header.modelSpaceExtMin = new XYZ(0, 0, 0);
   doc.header.modelSpaceExtMax = new XYZ(width * scale, height * scale, 0);
 
+  const cadPoint = ([x, y]) => new XYZ((x - bounds.minX) * scale, (bounds.maxY - y) * scale, 0);
+
   function addLayer(name, strokes, displayWeight) {
     const layer = new Layer(name);
     layer.lineWeight = displayWeight;
     doc.layers.add(layer);
+    function add(entity) {
+      entity.layer = layer;
+      doc.modelSpace.entities.add(entity);
+    }
     for (const path of strokes) {
+      if (!Array.isArray(path)) {
+        let start = path.start;
+        for (let i = 0; i < path.segments.length; i++) {
+          const segment = path.segments[i];
+          if (segment.kind === 'line') {
+            add(new Line(cadPoint(start), cadPoint(segment.end)));
+          } else if (segment.kind === 'arc') {
+            const center = cadPoint(segment.center), radius = scale * segment.radius;
+            if (Math.abs(segment.sweep) >= turn) {
+              add(new Circle(center, radius));
+            } else {
+              const first = wrapAngle(-segment.angle), last = wrapAngle(-segment.angle - segment.sweep);
+              add(segment.sweep > 0 ? new Arc(center, radius, last, first) : new Arc(center, radius, first, last));
+            }
+          } else {
+            const spline = new Spline();
+            spline.flags = SplineFlags.Planar;
+            spline.controlPoints = [cadPoint(start)];
+            spline.knots = [0, 0, 0, 0];
+            let count = 0;
+            while (path.segments[i]?.kind === 'curve') {
+              const { first, second, end } = path.segments[i++];
+              spline.controlPoints.push(cadPoint(first), cadPoint(second), cadPoint(end));
+              spline.knots.push(++count, count, count);
+            }
+            spline.knots.push(count);
+            add(spline);
+            i--;
+          }
+          start = path.segments[i].end;
+        }
+        continue;
+      }
       const isClosed = path.length > 6 && path[0] === path.at(-2) && path[1] === path.at(-1);
       const points = [];
       for (let i = 0; i < path.length - (isClosed ? 2 : 0); i += 2) {
@@ -24,8 +64,7 @@ export function buildCad({ result, calibration, unit, format, weight }, { drawin
       }
       const entity = new LwPolyline(points);
       entity.isClosed = isClosed;
-      entity.layer = layer;
-      doc.modelSpace.entities.add(entity);
+      add(entity);
     }
   }
 

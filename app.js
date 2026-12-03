@@ -1,6 +1,6 @@
-import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=isolation';
-import { fitGuides, guideFaces, guideLabel, validGuides, viewNames } from './orthographic.js?v=isolation';
-import { createSelectionGuide } from './selection-guide.js?v=trace-tools';
+import { drawingScale, spans, svgGeometry, units } from './geometry.js?v=geometry-fit';
+import { fitGuides, guideFaces, guideLabel, validGuides, viewNames } from './orthographic.js?v=geometry-fit';
+import { createSelectionGuide } from './selection-guide.js?v=geometry-fit';
 import { randomSampleDrawing } from './sample-drawing.js?v=cyclists';
 
 const $ = id => document.getElementById(id);
@@ -130,7 +130,7 @@ function showExport(show) {
 
 function startTraceWorker() {
   worker?.terminate();
-  worker = new Worker('trace-worker.js?v=trace-tools');
+  worker = new Worker('trace-worker.js?v=geometry-fit');
   worker.onmessage = ({ data }) => {
     if (data.kind === 'projection') {
       if (data.id !== projectionRequest) return;
@@ -344,7 +344,7 @@ async function openImage(url, file, example) {
     if (ticket !== loadTicket) return false;
     const { naturalWidth: width, naturalHeight: height } = image;
     if (!width || !height) throw new Error('This image has no drawable area.');
-    const limit = Math.min(1, 1800 / Math.max(width, height));
+    const limit = Math.min(1, 2200 / Math.max(width, height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(width * limit));
     canvas.height = Math.max(1, Math.round(height * limit));
@@ -433,7 +433,7 @@ function download(blob, filename) {
 
 function makeExport(payload) {
   return new Promise((resolve, reject) => {
-    const cadWorker = new Worker('cad-worker.js?v=trace-tools', { type: 'module' });
+    const cadWorker = new Worker('cad-worker.js?v=geometry-fit', { type: 'module' });
     cadWorker.onmessage = ({ data }) => {
       cadWorker.terminate();
       if (data.error) reject(new Error(data.error));

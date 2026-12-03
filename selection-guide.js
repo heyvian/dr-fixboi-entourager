@@ -157,7 +157,7 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange, onActi
   }
 
   function startWorker() {
-    worker = new Worker(new URL('./isolation-worker.js?v=trace-tools', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./isolation-worker.js?v=geometry-fit', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.id !== revision || !editing) return;
       if (data.message) {
@@ -189,7 +189,7 @@ export function createSelectionGuide({ image, onModeChange, onMaskChange, onActi
 
   async function sendImage(key) {
     await image.decode();
-    const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
+    const scale = Math.min(1, 3000 / Math.max(image.naturalWidth, image.naturalHeight));
     const bitmap = await createImageBitmap(image, {
       resizeWidth: Math.max(1, Math.round(image.naturalWidth * scale)),
       resizeHeight: Math.max(1, Math.round(image.naturalHeight * scale)),

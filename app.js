@@ -227,7 +227,7 @@ function updateCalibration(axis) {
 
 function updateViewport() {
   if (!source) return;
-  const margin = viewport.clientWidth < 520 ? 20 : 32;
+  const margin = viewport.clientWidth < 520 || viewport.clientHeight < 400 ? 20 : 32;
   const ruler = 24;
   const availableWidth = Math.max(1, viewport.clientWidth - ruler - margin * 2);
   const availableHeight = Math.max(1, viewport.clientHeight - ruler - margin * 2);

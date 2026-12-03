@@ -284,3 +284,20 @@ input[type=range]::-moz-range-thumb{border-color:#316bb3}
   .orthographic-options button { padding-inline: 6px; }
   .projection-bar { flex-wrap: wrap; gap: 4px; padding-inline: 10px; }
 }
+
+.viewport:not([data-mode="compare"]) .compare-slider { display: none; }
+
+@media(min-width:761px) {
+  .workspace:has(#projection-bar:not([hidden])) {
+    height: clamp(525px, calc(100dvh - 225px), 920px);
+  }
+
+  .workspace:has(#projection-bar:not([hidden])) .viewport { min-height: 250px; }
+  .workspace:has(#projection-bar:not([hidden])) .settings { display: flex; flex-direction: column; }
+
+  .workspace:has(#projection-bar:not([hidden])) .settings-body {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
